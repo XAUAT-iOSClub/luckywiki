@@ -270,6 +270,19 @@ Search is limited to 30 requests per minute per forwarded client IP. MCP keeps
 the configured per-key hourly limit. Production requests fail closed with a
 service-unavailable response if Upstash is not configured.
 
+### Database migrations
+
+Production deployments apply pending migrations automatically. `vercel.json`
+points `buildCommand` at `scripts/vercel-build.sh`, which runs
+`pnpm prisma migrate deploy` only when `VERCEL_ENV=production` and then runs
+`next build`. Preview and local builds skip migrations, so a preview deployment
+never writes to a production database. For local development, apply migrations
+yourself against your dev database with `pnpm db:migrate`.
+
+If `DATABASE_URL` points at a transaction pooler (Neon/Supabase style), set
+`DIRECT_DATABASE_URL` to the direct connection string: the Prisma CLI uses it
+for migrations, while the app runtime keeps using `DATABASE_URL`.
+
 ### ParadeDB hybrid retrieval
 
 For production search, point `DATABASE_URL` at a ParadeDB instance and apply

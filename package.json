@@ -6,6 +6,7 @@
     "dev": "next dev --webpack",
     "prebuild": "prisma generate",
     "build": "next build",
+    "build:vercel": "sh scripts/vercel-build.sh",
     "start": "next start",
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
@@ -18,6 +19,8 @@
     "media:sync": "tsx scripts/media-sync.ts",
     "media:cleanup": "tsx scripts/media-cleanup.ts",
     "db:seed": "tsx prisma/seed.ts",
+    "db:migrate": "prisma migrate deploy",
+    "db:migrate:status": "prisma migrate status",
     "postinstall": "prisma generate"
   },
   "prisma": {
