@@ -272,16 +272,35 @@ service-unavailable response if Upstash is not configured.
 
 ### Database migrations
 
-Production deployments apply pending migrations automatically. `vercel.json`
-points `buildCommand` at `scripts/vercel-build.sh`, which runs
-`pnpm prisma migrate deploy` only when `VERCEL_ENV=production` and then runs
-`next build`. Preview and local builds skip migrations, so a preview deployment
-never writes to a production database. For local development, apply migrations
-yourself against your dev database with `pnpm db:migrate`.
+Normal builds, including the Vercel build command, generate Prisma Client and
+build Next.js without applying migrations. Run schema changes as a separate
+release step before deploying code that requires them.
 
-If `DATABASE_URL` points at a transaction pooler (Neon/Supabase style), set
-`DIRECT_DATABASE_URL` to the direct connection string: the Prisma CLI uses it
-for migrations, while the app runtime keeps using `DATABASE_URL`.
+In the migration shell, export the direct connection URL from your environment's
+secret store. Independently set the intended host, port, database, and schema in
+`MIGRATION_TARGET`. For example, for a disposable local database:
+
+```bash
+export DIRECT_DATABASE_URL='postgresql://postgres:postgres@localhost:5432/luckywiki'
+export MIGRATION_TARGET='localhost:5432/luckywiki?schema=public'
+pnpm db:migrate:status
+pnpm db:migrate
+pnpm db:migrate:status
+```
+
+The commands require both exported variables and check that their targets match
+before starting Prisma. Status can exit nonzero when migrations are pending.
+Use the direct endpoint and verify it with your database provider when applicable.
+The app runtime uses `DATABASE_URL`, which can point to a transaction pooler.
+A fresh database needs `pg_search`, `vector`, and `pg_trgm` for the full chain.
+To test only the existing archive migration, use a newly created disposable
+local database and run the fixture below. It applies the migration twice and
+checks an existing article and all three archive-related log actions.
+
+```bash
+psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 55439 -U postgres \
+  -d luckywiki_archive_test -f tests/article-archive-migration.sql
+```
 
 ### ParadeDB hybrid retrieval
 
@@ -294,7 +313,7 @@ available yet, the existing `pg_trgm` and application-level cosine fallbacks
 remain active.
 
 ```bash
-pnpm prisma migrate deploy
+pnpm db:migrate
 npm run agent:index
 ```
 
@@ -309,12 +328,14 @@ PRISMA_TRANSACTION_TIMEOUT_MS=60000
 If your ParadeDB endpoint is plain TCP (common for self-hosted instances),
 remove the `sslmode` query parameter from `DATABASE_URL`.
 
-If Prisma reports `P3018` after an interrupted migration, mark only this
-migration as rolled back and deploy again:
+If Prisma reports `P3018` for the ParadeDB migration, first inspect the failed
+migration and reconcile any partial changes. After confirming it is safe to
+retry, mark that migration as rolled back and rerun the guarded deploy command
+in the same migration shell:
 
 ```bash
 pnpm prisma migrate resolve --rolled-back 20260829090000_paradedb_hybrid_search
-pnpm prisma migrate deploy
+pnpm db:migrate
 ```
 
 The vector index stores one 1024-dimensional embedding per chunk. Keep

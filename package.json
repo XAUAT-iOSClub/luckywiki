@@ -19,8 +19,8 @@
     "media:sync": "tsx scripts/media-sync.ts",
     "media:cleanup": "tsx scripts/media-cleanup.ts",
     "db:seed": "tsx prisma/seed.ts",
-    "db:migrate": "prisma migrate deploy",
-    "db:migrate:status": "prisma migrate status",
+    "db:migrate": "node scripts/db-migrate.mjs deploy",
+    "db:migrate:status": "node scripts/db-migrate.mjs status",
     "postinstall": "prisma generate"
   },
   "prisma": {

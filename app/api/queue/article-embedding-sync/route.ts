@@ -11,7 +11,7 @@ const messageSchema = z.object({
 
 export const maxDuration = 300;
 
-export const POST = handleCallback<EmbeddingSyncMessage>(
+const handleQueueCallback = handleCallback<EmbeddingSyncMessage>(
   async (message) => {
     const parsed = messageSchema.parse(message);
     const article = await prisma.article.findUnique({
@@ -33,3 +33,7 @@ export const POST = handleCallback<EmbeddingSyncMessage>(
     },
   },
 );
+
+export function POST(request: Request): Promise<Response> {
+  return handleQueueCallback(request);
+}
