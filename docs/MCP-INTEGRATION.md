@@ -228,10 +228,10 @@ MCP_RATE_LIMIT=200
 
 ### 数据库迁移
 
-部署前执行迁移以创建 MCP 相关表：
+部署前按 README 配置直连和迁移目标，再执行迁移以创建 MCP 相关表：
 
 ```bash
-npx prisma migrate deploy
+pnpm db:migrate
 ```
 
 ### 监控

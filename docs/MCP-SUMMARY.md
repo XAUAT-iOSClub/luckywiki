@@ -178,4 +178,4 @@
 |------|------|
 | [MCP 对接文档](computer://d:\桌面\建大百科\luckywiki\docs\MCP-INTEGRATION.md) | 给社团 AI 配置用的详细说明 |
 | [.env.example](computer://d:\桌面\建大百科\luckywiki\.env.example) | 环境变量模板 |
-| [迁移文件](computer://d:\桌面\建大百科\luckywiki\prisma\migrations\20260914000000_add_mcp_tables\migration.sql) | 部署时执行 prisma migrate deploy |
+| [迁移文件](computer://d:\桌面\建大百科\luckywiki\prisma\migrations\20260914000000_add_mcp_tables\migration.sql) | 部署前运行 `pnpm db:migrate`，直连及目标配置见 README |

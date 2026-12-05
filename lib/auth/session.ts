@@ -1,4 +1,5 @@
 import { headers } from "next/headers";
+import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 import type { Locale } from "@/lib/i18n/config";
@@ -17,6 +18,10 @@ export const getCurrentSession = cache(async () => {
 });
 
 export async function requireSession(locale: Locale, nextPath: string) {
+  // Auth checks and their redirects must run per request. Without this, a
+  // build-time prerender sees no session and bakes a NEXT_REDIRECT shell that
+  // the CDN can cache and serve to signed-in users (see admin articles page).
+  await connection();
   const session = await getCurrentSession();
 
   if (!session) {
