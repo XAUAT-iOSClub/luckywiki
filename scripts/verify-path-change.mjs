@@ -108,7 +108,7 @@ async function probe(path) {
     redirect: "manual",
     signal: AbortSignal.timeout(180_000),
   });
-  return { status: response.status, location: response.headers.get("location") ?? "" };
+  return { status: response.status, location: response.headers.get("location") ?? "", cacheControl: response.headers.get("cache-control") ?? "" };
 }
 
 async function waitForProbe(path, expectedStatus, timeoutMs = 12_000) {
@@ -319,6 +319,12 @@ try {
   });
   check("G4 用旧路径新建文章", response.status === 201, `status=${response.status}`);
 
+  check("G3a 历史 308 禁止客户端与共享缓存", result.cacheControl.includes("no-store"), result.cacheControl);
+  for (const endpoint of ["/api/v1/articles", "/api/pages"]) {
+    const reused = await probe(`${endpoint}/${reusePath}`);
+    check(`G4a ${endpoint} 复用路径返回新文章`, reused.status === 200, `status=${reused.status}`);
+  }
+
   // The sidebar still lists other article titles, so compare the article H1.
   const reusePage = await waitForHeading(`/zh/wiki/${reusePath}`, newTitle);
   check(
@@ -422,6 +428,17 @@ try {
     result.status === 308 && result.location.endsWith(`/api/pages/${moveTarget}`),
     `status=${result.status} location=${result.location}`,
   );
+
+  for (const endpoint of ["/api/v1/articles", "/api/pages"]) {
+    const historical = await probe(`${endpoint}/${movePath}?qa=preserved`);
+    check(`I2a ${endpoint} 308 禁止缓存并保留查询参数`, historical.status === 308 && historical.cacheControl.includes("no-store") && historical.location.endsWith("?qa=preserved"), JSON.stringify(historical));
+  }
+  for (const endpoint of ["/api/v1/articles", "/api/pages"]) {
+    for (const path of [draftPath, draftTarget]) {
+      const archived = await probe(`${endpoint}/${path}`);
+      check(`I2b ${endpoint} 归档新旧地址 410`, archived.status === 410, `status=${archived.status}`);
+    }
+  }
 
   const restTarget = `${RUN}/rest/moved`;
   response = await moveArticle(moveTarget, restTarget, true);

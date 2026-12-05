@@ -424,6 +424,17 @@ export async function applyPathChange(params: {
       linkRewriteCount: linkPlan.plan.linkCount,
       rewrittenArticles: linkPlan.rewrittenArticles,
     };
+  }).catch((error: unknown) => {
+    // Catch outside the transaction: returning inside it would commit a partial move.
+    if (error instanceof LinkRewriteConflict) {
+      return {
+        status: "concurrent-edit" as const,
+        currentPath: error.currentPath,
+        nextPath: params.nextPathInput.trim(),
+        conflictPath: error.path,
+      };
+    }
+    throw error;
   });
 
   if (result.status === "ok") {
@@ -605,9 +616,12 @@ async function rewriteLinksInArticles(
     updatedAt: Date;
   }> = [];
 
+  const versions = new Map(candidates.map((candidate) => [candidate.id, candidate]));
   for (const article of plan.articles) {
+    const original = versions.get(article.id)!;
     const updated = await tx.article.update({
-      where: { id: article.id },
+      // PostgreSQL rechecks this predicate after waiting for concurrent writers.
+      where: { id: article.id, updatedAt: original.updatedAt, markdown: original.markdown },
       data: { markdown: article.markdown },
       select: {
         id: true,
@@ -617,6 +631,11 @@ async function rewriteLinksInArticles(
         markdown: true,
         updatedAt: true,
       },
+    }).catch((error: unknown) => {
+      if ((error as { code?: string })?.code === "P2025") {
+        throw new LinkRewriteConflict(original.path, rules[0]?.from ?? "");
+      }
+      throw error;
     });
 
     await snapshotArticleRevision(tx, updated, options.actorId);
@@ -665,7 +684,7 @@ async function findLinkRewriteCandidates(
         markdown: { contains: pattern, mode: "insensitive" as const },
       })),
     },
-    select: { id: true, title: true, markdown: true },
+    select: { id: true, path: true, title: true, markdown: true, updatedAt: true },
     take: MAX_LINK_REWRITE_ARTICLES,
   });
 }
@@ -680,4 +699,10 @@ function toArticleUpdateData(data: PathChangeArticleData) {
     ...(data.status !== undefined ? { status: data.status } : {}),
     ...(data.publishedAt !== undefined ? { publishedAt: data.publishedAt } : {}),
   };
+}
+
+class LinkRewriteConflict extends Error {
+  constructor(readonly path: string, readonly currentPath: string) {
+    super(`Article changed while rewriting links: ${path}`);
+  }
 }

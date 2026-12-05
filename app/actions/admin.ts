@@ -1190,6 +1190,8 @@ function getPathChangeErrorMessage(
       return dictionary.wiki.pageActions.moveIntoItself;
     case "conflict":
       return dictionary.wiki.pageActions.moveConflict;
+    case "concurrent-edit":
+      return dictionary.admin.pathChange.concurrentEdit;
     case "reserved":
       return dictionary.admin.pathChange.reservedPath;
     case "protected-home":

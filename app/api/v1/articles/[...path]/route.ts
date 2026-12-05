@@ -55,6 +55,12 @@ function notFound() {
 }
 
 function pathChangeErrorResponse(failure: PathChangeFailure) {
+  if (failure.status === "concurrent-edit") {
+    return NextResponse.json(
+      { error: "An article changed during link rewriting. The move was cancelled; their edits were preserved. Refresh and retry.", reason: failure.status, conflictPath: failure.conflictPath },
+      { status: 409 },
+    );
+  }
   if (failure.status === "conflict") {
     return NextResponse.json(
       { error: "Article path already exists", conflictPath: failure.conflictPath },
@@ -125,7 +131,10 @@ export async function GET(
         );
         redirectUrl.search = request.nextUrl.search;
 
-        return NextResponse.redirect(redirectUrl, 308);
+        return NextResponse.redirect(redirectUrl, {
+          status: 308,
+          headers: { "Cache-Control": "private, no-store" },
+        });
       }
 
       if (resolution.type === "gone") {

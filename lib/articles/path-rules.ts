@@ -15,7 +15,8 @@ export type PathChangeStatus =
   | "reserved"
   | "protected-root"
   | "protected-home"
-  | "too-many";
+  | "too-many"
+  | "concurrent-edit";
 
 export type PathChangeValidation =
   | { status: "ok"; nextPath: string }

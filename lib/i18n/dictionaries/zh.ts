@@ -334,6 +334,7 @@ export const zh = {
       contributorsDescription: "查看谁在发布、评论和审核内容。",
     },
     pathChange: {
+      concurrentEdit: "有文章在链接重写期间被其他人保存。本次移动已取消，对方编辑已保留，请刷新后重试。",
       previewTitle: "确认修改路径",
       previewDescription: "保存后页面会移动到新路径，旧地址将自动重定向到新地址。",
       currentPath: "当前路径",

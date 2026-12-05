@@ -1917,7 +1917,7 @@ UPSTASH_REDIS_REST_TOKEN=
 ```bash
 pnpm install                 # postinstall 自动 prisma generate
 cp .env.example .env
-pnpm prisma migrate deploy   # 或 prisma migrate dev
+pnpm db:migrate  # 先按 README 配置直连和 MIGRATION_TARGET
 pnpm db:seed                 # 创建 ROOT + home
 pnpm dev
 ```
@@ -1949,12 +1949,7 @@ pnpm agent:index
 - `vercel.json` 为 `app/api/queue/article-embedding-sync/route.ts` 注册 `queue/v2beta` 触发器；
 - 队列运行时使用 Vercel OIDC 与部署区域；
 - 生产数据库建议 ParadeDB（`pg_search` + `pgvector`），否则自动退回 `pg_trgm` / 应用层；
-- 部署后执行：
-
-```bash
-pnpm prisma migrate deploy
-pnpm agent:index
-```
+- 部署前在独立步骤运行 `pnpm db:migrate`，直连及目标配置见 README；部署后运行 `pnpm agent:index`。
 
 - 搜索/MCP 限流需要 Upstash；生产未配置会 fail closed（503）。
 - 文章摘要复用 OpenAI 配置；不需要迁移或新增环境变量；生产未配置 Upstash 时限流不可用，摘要会返回本地化错误（fail closed）。

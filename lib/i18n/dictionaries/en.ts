@@ -337,6 +337,7 @@ export const en = {
       contributorsDescription: "See who is publishing, commenting, and moderating.",
     },
     pathChange: {
+      concurrentEdit: "An article was saved by someone else while links were being rewritten. The move was cancelled and their edits were preserved. Refresh and try again.",
       previewTitle: "Confirm the new path",
       previewDescription: "Saving moves the page to the new path and redirects the old address to it.",
       currentPath: "Current path",

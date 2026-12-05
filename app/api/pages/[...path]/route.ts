@@ -50,7 +50,10 @@ export async function GET(
         );
         redirectUrl.search = requestUrl.search;
 
-        return NextResponse.redirect(redirectUrl, 308);
+        return NextResponse.redirect(redirectUrl, {
+          status: 308,
+          headers: { "Cache-Control": "private, no-store" },
+        });
       }
 
       if (resolution.type === "gone") {
