@@ -12,15 +12,19 @@ export type WikiPathResolution =
   | { type: "redirect"; path: string }
   | { type: "gone" };
 
-// Short TTL: a "no redirect" answer becomes wrong the moment an article moves,
-// and the proxy bundle cannot always be reached by the Server Action that
-// clears the cache. Five seconds bounds that inconsistency while still
-// absorbing bursts of requests to the same page.
+// A "no redirect" answer becomes wrong the moment an article moves, and the
+// proxy bundle cannot always be reached by the Server Action that clears the
+// cache. Entries are therefore refreshed after five seconds, but the refresh
+// runs in the background: readers of a warm page never wait for the database,
+// and at most one request sees the old answer. Entries nobody asked for within
+// a minute are looked up again before they are used.
 const CACHE_TTL_MS = 5_000;
+const CACHE_MAX_STALE_MS = 60_000;
 const CACHE_MAX_ENTRIES = 1_000;
 
 type CacheEntry = {
   expiresAt: number;
+  staleUntil: number;
   resolution: WikiPathResolution;
 };
 
@@ -82,22 +86,32 @@ export function resolveWikiPathDecision(
   return { type: "none" };
 }
 
-export function readWikiPathResolutionCache(path: string): WikiPathResolution | null {
+export function readWikiPathResolutionCache(
+  path: string,
+  now = Date.now(),
+): { resolution: WikiPathResolution; stale: boolean } | null {
   const entry = resolutionCache.get(path);
 
   if (!entry) {
     return null;
   }
 
-  if (entry.expiresAt <= Date.now()) {
+  if (entry.staleUntil <= now) {
     resolutionCache.delete(path);
     return null;
   }
 
-  return entry.resolution;
+  return { resolution: entry.resolution, stale: entry.expiresAt <= now };
 }
 
-export function writeWikiPathResolutionCache(path: string, resolution: WikiPathResolution) {
+export function writeWikiPathResolutionCache(
+  path: string,
+  resolution: WikiPathResolution,
+  now = Date.now(),
+) {
+  // Re-inserting keeps the map ordered by write time, so eviction is oldest first.
+  resolutionCache.delete(path);
+
   if (resolutionCache.size >= CACHE_MAX_ENTRIES) {
     const oldestKey = resolutionCache.keys().next().value;
 
@@ -107,9 +121,14 @@ export function writeWikiPathResolutionCache(path: string, resolution: WikiPathR
   }
 
   resolutionCache.set(path, {
-    expiresAt: Date.now() + CACHE_TTL_MS,
+    expiresAt: now + CACHE_TTL_MS,
+    staleUntil: now + CACHE_MAX_STALE_MS,
     resolution,
   });
+}
+
+export function deleteWikiPathResolutionCache(path: string) {
+  resolutionCache.delete(path);
 }
 
 /** Best-effort invalidation for the current process after a path change. */
@@ -118,3 +137,4 @@ export function clearWikiPathResolutionCache() {
 }
 
 export const WIKI_PATH_RESOLUTION_CACHE_TTL_MS = CACHE_TTL_MS;
+export const WIKI_PATH_RESOLUTION_CACHE_MAX_STALE_MS = CACHE_MAX_STALE_MS;

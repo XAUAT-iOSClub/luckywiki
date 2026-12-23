@@ -141,7 +141,8 @@ async function deliverWithRetry(
           payload: payloadJson.length > 10_000 ? payloadJson.slice(0, 10_000) + "..." : payloadJson,
           status,
           statusCode: lastStatusCode,
-          error: lastError,
+          // 重试后成功时，不要把之前失败的原因记在成功记录上
+          error: success ? null : lastError,
           durationMs,
           retries: attempt,
         },

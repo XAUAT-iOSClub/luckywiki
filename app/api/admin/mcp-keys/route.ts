@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
+import { canWriteArticles, isRootUser } from "@/lib/auth/permissions";
 import { getCurrentSession } from "@/lib/auth/session";
-import { createApiKey, listUserApiKeys, revokeApiKey } from "@/lib/mcp/api-keys";
+import {
+  countActiveApiKeys,
+  createApiKey,
+  listUserApiKeys,
+  MAX_ACTIVE_KEYS_PER_USER,
+  parseApiKeyInput,
+} from "@/lib/mcp/api-keys";
 
 // 获取当前用户的所有 MCP API Key
 export async function GET() {
@@ -8,34 +15,40 @@ export async function GET() {
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (!canWriteArticles(session.user)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
 
   const keys = await listUserApiKeys(session.user.id);
   return NextResponse.json({ data: keys });
 }
 
-// 创建新的 MCP API Key
+// 创建新的 MCP API Key（与后台页面一致，仅 AUTHOR / ROOT）
 export async function POST(request: NextRequest) {
   const session = await getCurrentSession();
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-
-  const { name, rateLimit } = await request.json();
-
-  if (!name || typeof name !== "string" || name.trim().length === 0) {
-    return NextResponse.json({ error: "Name is required" }, { status: 400 });
+  if (!canWriteArticles(session.user)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  if (name.length > 100) {
-    return NextResponse.json({ error: "Name too long" }, { status: 400 });
+  const body = await request.json().catch(() => null);
+  const input = parseApiKeyInput(body, {
+    allowUnlimited: isRootUser(session.user),
+  });
+
+  if (!input.ok) {
+    return NextResponse.json({ error: input.error }, { status: input.status });
   }
 
-  if (rateLimit !== undefined && rateLimit !== null) {
-    if (typeof rateLimit !== "number" || rateLimit < 0 || rateLimit > 100000) {
-      return NextResponse.json({ error: "Invalid rateLimit" }, { status: 400 });
-    }
+  if ((await countActiveApiKeys(session.user.id)) >= MAX_ACTIVE_KEYS_PER_USER) {
+    return NextResponse.json(
+      { error: `You can have at most ${MAX_ACTIVE_KEYS_PER_USER} active keys` },
+      { status: 409 },
+    );
   }
 
-  const result = await createApiKey(session.user.id, name.trim(), rateLimit ?? 200);
+  const result = await createApiKey(session.user.id, input.name, input.rateLimit);
   return NextResponse.json({ data: result }, { status: 201 });
 }

@@ -81,7 +81,7 @@ export async function GET(request: NextRequest) {
   // 限流检查
   const idKey = getIdentityKey(identity);
   const limit = getIdentityRateLimit(identity);
-  if (limit !== null && limit > 0) {
+  if (limit !== null) {
     let rateCheck;
     try {
       rateCheck = await checkRateLimit(idKey, limit, 60 * 60 * 1000);
@@ -195,7 +195,7 @@ export async function POST(request: NextRequest) {
   // 限流检查
   const idKey = getIdentityKey(identity);
   const limit = getIdentityRateLimit(identity);
-  if (limit !== null && limit > 0) {
+  if (limit !== null) {
     let rateCheck;
     try {
       rateCheck = await checkRateLimit(idKey, limit, 60 * 60 * 1000);
@@ -265,7 +265,7 @@ export async function POST(request: NextRequest) {
 
     // 更新使用统计 & 记录日志
     if (identity.type === "api-key") {
-      incrementKeyUsage(identity.keyId, true).catch(() => {});
+      incrementKeyUsage(identity.keyId).catch(() => {});
       logMcpCall({
         apiKeyId: identity.keyId,
         userId: identity.userId,

@@ -1,25 +1,12 @@
-import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
+import { rejectUnauthorizedCron } from "@/lib/cron";
 import { cleanupOrphanMediaAssets } from "@/lib/media/cleanup";
 
 export async function GET(request: Request) {
-  const secret = process.env.CRON_SECRET?.trim();
+  const unauthorized = rejectUnauthorizedCron(request);
 
-  if (!secret) {
-    return NextResponse.json(
-      {
-        code: "CRON_NOT_CONFIGURED",
-        error: "Set CRON_SECRET before enabling the media cleanup cron job.",
-      },
-      { status: 503 },
-    );
-  }
-
-  if (!isAuthorizedCronRequest(request, secret)) {
-    return NextResponse.json(
-      { code: "UNAUTHORIZED", error: "Invalid cron authorization." },
-      { status: 401 },
-    );
+  if (unauthorized) {
+    return unauthorized;
   }
 
   try {
@@ -46,16 +33,4 @@ export async function GET(request: Request) {
       { status: 500 },
     );
   }
-}
-
-function isAuthorizedCronRequest(request: Request, secret: string) {
-  const header = request.headers.get("authorization") ?? "";
-  const expected = `Bearer ${secret}`;
-  const receivedBuffer = Buffer.from(header);
-  const expectedBuffer = Buffer.from(expected);
-
-  return (
-    receivedBuffer.length === expectedBuffer.length &&
-    timingSafeEqual(receivedBuffer, expectedBuffer)
-  );
 }

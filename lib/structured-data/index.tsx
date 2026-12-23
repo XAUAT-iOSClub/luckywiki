@@ -1,6 +1,7 @@
-import { getIntlLocale, localizeHref, type Locale } from "@/lib/i18n/config";
+import { localizeHref, type Locale } from "@/lib/i18n/config";
 import { buildWikiHref, splitPath } from "@/lib/wiki/path";
 import { getSiteSettings, getSiteUrl } from "@/lib/site";
+import { serializeJsonLd } from "@/lib/structured-data/serialize";
 import { getDictionary } from "@/lib/i18n/get-dictionary";
 import { resolveArticleDescription } from "@/lib/text";
 
@@ -8,7 +9,7 @@ function jsonLd<T>(data: T) {
   return (
     <script
       type="application/ld+json"
-      dangerouslySetInnerHTML={{ __html: JSON.stringify(data, null, 2) }}
+      dangerouslySetInnerHTML={{ __html: serializeJsonLd(data) }}
     />
   );
 }
@@ -56,10 +57,7 @@ export async function ArticleJsonLd({
   locale: Locale;
 }) {
   const siteUrl = getSiteUrl();
-  const [dictionary, siteSettings] = await Promise.all([
-    getDictionary(locale),
-    getSiteSettings(),
-  ]);
+  const siteSettings = await getSiteSettings();
   const articleUrl = `${siteUrl}${buildWikiHref(article.path, locale)}`;
 
   const description =
@@ -94,10 +92,7 @@ export async function BreadcrumbListJsonLd({
   locale: Locale;
 }) {
   const siteUrl = getSiteUrl();
-  const [dictionary, siteSettings] = await Promise.all([
-    getDictionary(locale),
-    getSiteSettings(),
-  ]);
+  const siteSettings = await getSiteSettings();
   const segments = splitPath(path);
 
   const itemListElement = [

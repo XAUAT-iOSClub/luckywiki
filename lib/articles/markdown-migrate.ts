@@ -541,7 +541,6 @@ function resolveAssetPath(rawPath: string, context: MigrateContext) {
     return rawPath;
   }
 
-  const existingPath = path.join(context.assetIndex.articleRoot, rawPath.slice(1));
   const absolutePath = context.absolutePath;
   if (absolutePath && path.dirname(absolutePath) === absolutePath) {
     return rawPath;

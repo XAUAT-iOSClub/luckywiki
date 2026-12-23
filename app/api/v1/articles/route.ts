@@ -13,6 +13,7 @@ import {
 import { snapshotArticleRevision } from "@/lib/articles/revisions";
 import { syncArticleMediaReferences } from "@/lib/media/references";
 import { enqueueArticleEmbeddingSync } from "@/lib/embedding-queue";
+import { validateNewArticlePath } from "@/lib/articles/path-rules";
 import { releasePathRedirects } from "@/lib/articles/redirects";
 import {
   invalidateArticleCache,
@@ -158,7 +159,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const data = parsed.data;
+    // 路径必须与页面查询时的规范形式一致，否则文章保存后无法访问
+    const pathValidation = validateNewArticlePath(parsed.data.path);
+    if (pathValidation.status !== "ok") {
+      return NextResponse.json(
+        { error: "Invalid article path", reason: pathValidation.status },
+        { status: 400 },
+      );
+    }
+
+    const data = { ...parsed.data, path: pathValidation.path };
 
     // 检查 path 冲突
     const existing = await prisma.article.findUnique({
@@ -210,15 +220,10 @@ export async function POST(request: NextRequest) {
       };
     });
 
-    try {
-      await enqueueArticleEmbeddingSync({
-        articleId: article.id,
-        updatedAt: article.updatedAt.toISOString(),
-      });
-    } catch (error) {
-      // 入队失败不能影响已经成功的写入
-      console.warn("[api/v1/articles POST] embedding enqueue failed", error);
-    }
+    await enqueueArticleEmbeddingSync({
+      articleId: article.id,
+      updatedAt: article.updatedAt,
+    });
 
     // 任何新建都发 article.created；直接以已发布创建时追加 article.published
     const actor = { id: identity.userId, name: identity.userName, email: identity.userEmail };

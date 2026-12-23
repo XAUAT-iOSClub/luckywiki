@@ -111,6 +111,7 @@ export const zh = {
     duplicatePath: "该路径已被其他文章占用。",
     somethingWentWrong: "出了点问题，请稍后再试。",
     articleNotFound: "文章不存在。",
+    articleConflict: "这篇文章在你编辑期间被其他人更新过，本次没有保存。你的内容还在编辑器里。",
     revisionNotFound: "找不到这个历史版本。",
     articleSaved: "文章更改已保存。",
     commentEmpty: "评论不能为空。",
@@ -120,6 +121,12 @@ export const zh = {
   notFound: {
     title: "这个 Wiki 页面还不存在。",
     description: "这个路径可能尚未发布、输入有误，或还在等待第一篇文章。",
+  },
+  errorPage: {
+    title: "页面加载失败",
+    description: "服务暂时出了点问题，请重试。如果一直出现，请联系管理员。",
+    retry: "重试",
+    reference: "错误编号",
   },
   search: {
     title: "搜索",
@@ -235,6 +242,7 @@ export const zh = {
     noMatchWithSuggestions: "我暂时没有在当前 Wiki 中找到足够的信息来直接回答，不过下面这些相关文章可能更接近你的问题。",
     errors: {
       generic: "Agent 暂时不可用，请稍后再试。",
+      rateLimited: "提问太频繁了，请稍后再试。",
     },
   },
   auth: {
@@ -385,7 +393,7 @@ export const zh = {
       drafts: "草稿",
       published: "已发布",
       tags: "标签",
-      articlesDetail: "{published} 已发布 · {drafts} 草稿",
+      articlesDetail: "{published} 已发布 · {drafts} 草稿 · {archived} 已归档",
       moderationDetail: "{approved} 已通过 · {rejected} 已拒绝",
       structureDetail: "{tags} 个标签正在使用",
       contributorsDetail: "{verified} 已验证 · {authors} 位作者 · {admins} 位管理员",
@@ -612,6 +620,12 @@ export const zh = {
       emptyLine: "（空行）",
     },
     articleEditor: {
+      conflictOverwrite: "仍然覆盖保存",
+      conflictHint: "被覆盖的版本会保留在历史记录中，可以随时恢复。",
+      conflictReview: "查看历史版本",
+      draftFound: "发现 {time} 未保存的本地草稿。",
+      draftRestore: "恢复草稿",
+      draftDiscard: "丢弃",
       titlePlaceholder: "如何组织你的知识库",
       pathPlaceholder: "指南/next-16/入门",
       descriptionPlaceholder: "用于列表和搜索结果中的简短摘要。",

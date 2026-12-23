@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import {
   FolderInput,
   History,
@@ -31,6 +31,7 @@ import type { ArticleHeaderInfo } from "@/lib/articles/header";
 import type { PathChangePreview } from "@/lib/articles/path-change";
 import { localizeHref } from "@/lib/i18n/config";
 import { formatTemplate } from "@/lib/i18n/format";
+import { navigateAfterAction } from "@/lib/navigate-after-action";
 import { useLocale, useT } from "@/lib/i18n/provider";
 import {
   buildWikiHref,
@@ -97,7 +98,6 @@ export function WikiArticleActionsController({
 export function WikiArticleActions({ article }: { article: ArticleHeaderInfo }) {
   const t = useT();
   const locale = useLocale();
-  const router = useRouter();
   const [isMoveOpen, setIsMoveOpen] = React.useState(false);
   const [isDeleteOpen, setIsDeleteOpen] = React.useState(false);
   const [nextPath, setNextPath] = React.useState(article.path);
@@ -199,8 +199,7 @@ export function WikiArticleActions({ article }: { article: ArticleHeaderInfo }) 
         }
 
         setIsMoveOpen(false);
-        router.push(buildWikiHref(result.path, locale));
-        router.refresh();
+        navigateAfterAction(buildWikiHref(result.path, locale));
       } catch {
         setError(t.wiki.pageActions.moveFailed);
       }
@@ -221,8 +220,7 @@ export function WikiArticleActions({ article }: { article: ArticleHeaderInfo }) 
         }
 
         setIsDeleteOpen(false);
-        router.push(localizeHref(locale, "/wiki"));
-        router.refresh();
+        navigateAfterAction(localizeHref(locale, "/wiki"));
       } catch {
         setError(t.wiki.pageActions.archiveFailed);
       }

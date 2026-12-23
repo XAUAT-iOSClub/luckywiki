@@ -76,7 +76,7 @@ Notes:
 - Email/password remains available even when GitHub or OIDC are disabled.
 - GitHub and OIDC buttons only appear when the required provider environment variables are fully configured.
 - Third-party accounts are linked automatically only when the provider returns a verified email address that matches an existing user.
-- For production, `BETTER_AUTH_SECRET` should be a random secret at least 32 characters long.
+- `BETTER_AUTH_SECRET` signs sessions. In production, sign-in and every admin request fail with an error if it is missing or still one of the example values from this repository. Generate one with `openssl rand -base64 32`.
 
 ## Image Hosting
 
@@ -413,3 +413,20 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+
+## Tests
+
+```bash
+pnpm lint && pnpm typecheck && pnpm test
+```
+
+`pnpm test:e2e` checks a running server together with its database. It writes
+test data, so it only accepts local addresses and never reads `DATABASE_URL`:
+
+```bash
+E2E_BASE_URL=http://localhost:3000 \
+E2E_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/luckywiki_test \
+pnpm test:e2e
+```
+
+CI runs it against ParadeDB and Redis containers, see `.github/workflows/ci.yml`.

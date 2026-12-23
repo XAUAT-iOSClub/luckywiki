@@ -16,7 +16,8 @@ export type PathChangeStatus =
   | "protected-root"
   | "protected-home"
   | "too-many"
-  | "concurrent-edit";
+  | "concurrent-edit"
+  | "stale";
 
 export type PathChangeValidation =
   | { status: "ok"; nextPath: string }
@@ -90,6 +91,35 @@ export function validatePathChangeTarget(
   }
 
   return { status: "ok", nextPath };
+}
+
+export type NewArticlePathValidation =
+  | { status: "ok"; path: string }
+  | { status: "invalid" | "empty" | "reserved" };
+
+/**
+ * Validates the path of a new article. Every entry point that creates articles
+ * must store the returned canonical path: pages look articles up by it, so
+ * `Guide/Intro` or `tag/foo` would be saved but never be reachable.
+ */
+export function validateNewArticlePath(input: string): NewArticlePathValidation {
+  let path: string;
+
+  try {
+    path = canonicalizePath(input.trim());
+  } catch {
+    return { status: "invalid" };
+  }
+
+  if (!path) {
+    return { status: "empty" };
+  }
+
+  if (isReservedWikiPath(path)) {
+    return { status: "reserved" };
+  }
+
+  return { status: "ok", path };
 }
 
 /** Synchronous moves are capped so a Server Action never runs unbounded work. */

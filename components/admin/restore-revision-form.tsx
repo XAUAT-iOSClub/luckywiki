@@ -1,12 +1,12 @@
 "use client";
 
 import type { ComponentProps } from "react";
-import { useActionState, useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { useActionState } from "react";
 import { Loader2, RotateCcw } from "lucide-react";
 import type { FormActionState } from "@/app/actions/admin";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n/provider";
+import { navigateAfterAction } from "@/lib/navigate-after-action";
 import { cn } from "@/lib/utils";
 
 type RestoreRevisionFormProps = {
@@ -26,16 +26,19 @@ export function RestoreRevisionForm({
   variant = "outline",
   size = "sm",
 }: RestoreRevisionFormProps) {
-  const [state, formAction, isPending] = useActionState(action, {});
-  const router = useRouter();
-  const t = useT();
+  const [state, formAction, isPending] = useActionState(
+    async (previousState: FormActionState, formData: FormData) => {
+      const result = await action(previousState, formData);
 
-  useEffect(() => {
-    if (state.success?.startsWith("/")) {
-      router.push(state.success);
-      router.refresh();
-    }
-  }, [router, state.success]);
+      if (result.success?.startsWith("/")) {
+        navigateAfterAction(result.success);
+      }
+
+      return result;
+    },
+    {},
+  );
+  const t = useT();
 
   return (
     <form

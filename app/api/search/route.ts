@@ -6,7 +6,7 @@ import {
   searchArticles,
 } from "@/lib/search";
 import {
-  checkDistributedRateLimit,
+  checkRateLimitOrAllowInDevelopment,
   getClientIp,
   RateLimitConfigurationError,
 } from "@/lib/rate-limit";
@@ -38,7 +38,7 @@ export async function GET(request: Request) {
   }
 
   try {
-    const rateLimit = await checkDistributedRateLimit(
+    const rateLimit = await checkRateLimitOrAllowInDevelopment(
       "search",
       getClientIp(request.headers),
       SEARCH_RATE_LIMIT,
@@ -64,9 +64,8 @@ export async function GET(request: Request) {
     if (error instanceof RateLimitConfigurationError) {
       return NextResponse.json({ error: "Search rate limiting is unavailable." }, { status: 503 });
     }
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Search failed." },
-      { status: 500 },
+    console.error("[api/search]", error);
+    return NextResponse.json({ error: "Search failed." }, { status: 500 },
     );
   }
 }

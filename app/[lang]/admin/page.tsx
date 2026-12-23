@@ -58,6 +58,7 @@ export default async function AdminHomePage({ params }: { params: Params }) {
       detail: formatTemplate(dictionary.admin.metrics.articlesDetail, {
         published: formatNumber(lang, dashboard.totals.publishedArticles),
         drafts: formatNumber(lang, dashboard.totals.draftArticles),
+        archived: formatNumber(lang, dashboard.totals.archivedArticles),
       }),
       href: localizeHref(lang, "/admin/articles"),
     },
@@ -148,7 +149,9 @@ export default async function AdminHomePage({ params }: { params: Params }) {
                       >
                         {article.status === ArticleStatus.PUBLISHED
                           ? dictionary.common.published
-                          : dictionary.common.draft}
+                          : article.status === ArticleStatus.ARCHIVED
+                            ? dictionary.common.archived
+                            : dictionary.common.draft}
                       </StatusDot>
                       {article.status === ArticleStatus.PUBLISHED ? (
                         <Button asChild size="icon-xs" variant="ghost">

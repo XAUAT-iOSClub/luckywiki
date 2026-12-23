@@ -174,3 +174,68 @@ test("agent route ignores empty assistant placeholder messages", async () => {
 
   assert.match(text, /服务大厅补办/);
 });
+
+function createLimitedAgentRequest(
+  checkRateLimit: () => Promise<{ allowed: boolean; resetAt: number }>,
+) {
+  let paidCalls = 0;
+  const response = createAgentRouteResponse(
+    new Request("http://localhost/api/agent", {
+      method: "POST",
+      body: JSON.stringify({
+        locale: "zh",
+        messages: [{ role: "user", content: "校园卡怎么补办？" }],
+      }),
+    }),
+    {
+      checkRateLimit,
+      getDictionary: async () => zh,
+      async retrieveRelevantChunks() {
+        paidCalls += 1;
+        return [];
+      },
+      findSuggestedSources: async () => [],
+      async streamAnswer() {
+        paidCalls += 1;
+      },
+    },
+  );
+
+  return { response, getPaidCalls: () => paidCalls };
+}
+
+test("agent route rejects callers over the limit before spending anything", async () => {
+  const { response, getPaidCalls } = createLimitedAgentRequest(async () => ({
+    allowed: false,
+    resetAt: Date.now() + 30_000,
+  }));
+  const result = await response;
+
+  assert.equal(result.status, 429);
+  assert.ok(Number(result.headers.get("Retry-After")) > 0);
+  assert.equal(getPaidCalls(), 0);
+});
+
+test("agent route fails closed when the limiter is unavailable", async (t) => {
+  t.mock.method(console, "error", () => undefined);
+  const { response, getPaidCalls } = createLimitedAgentRequest(async () => {
+    throw new Error("redis down");
+  });
+
+  assert.equal((await response).status, 503);
+  assert.equal(getPaidCalls(), 0);
+});
+
+test("agent route answers malformed JSON with 400", async () => {
+  const response = await createAgentRouteResponse(
+    new Request("http://localhost/api/agent", { method: "POST", body: "{" }),
+    {
+      getDictionary: async () => zh,
+      retrieveRelevantChunks: async () => [],
+      findSuggestedSources: async () => [],
+      streamAnswer: async () => undefined,
+    },
+  );
+
+  assert.equal(response.status, 400);
+});
