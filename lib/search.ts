@@ -2,7 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { extractMarkdownPlainText } from "@/lib/text";
 import { Prisma } from "@/generated/prisma/client";
 import { ArticleStatus } from "@/generated/prisma/enums";
-import { cache } from "react";
+import { buildLexicalTerms } from "@/lib/search-query";
 
 const SEARCH_PAGE_SIZE = 10;
 export const MAX_SEARCH_QUERY_LENGTH = 128;
@@ -32,66 +32,58 @@ export type SearchResults = {
   query: string;
 };
 
-async function searchWithPgTrgm(
-  query: string,
-  page: number,
-  pageSize: number,
-): Promise<SearchResults> {
-  const pattern = `%${query}%`;
-  const offset = (page - 1) * pageSize;
+type RankedSearchRow = {
+  id: string;
+  path: string;
+  title: string;
+  description: string | null;
+  tags: string[];
+  markdown: string;
+  updatedAt: Date;
+  score: number;
+  totalCount: number;
+};
 
-  const result = await prisma.$queryRaw<
-    Array<{
-      id: string;
-      path: string;
-      title: string;
-      description: string | null;
-      tags: string[];
-      markdown: string;
-      updatedAt: Date;
-      score: number;
-      totalCount: number;
-    }>
+/**
+ * Ranks on ids only and joins the article body back for the requested page, so
+ * the database never materializes the markdown of every match. `totalCount`
+ * is kept even when the requested page is past the last result.
+ */
+async function runRankedSearch(
+  matched: Prisma.Sql,
+  terms: string[],
+  { query, page, pageSize }: { query: string; page: number; pageSize: number },
+): Promise<SearchResults> {
+  const offset = (page - 1) * pageSize;
+  const rows = await prisma.$queryRaw<
+    Array<{ totalCount: number } & (RankedSearchRow | { id: null })>
   >(
     Prisma.sql`
-      WITH matched AS (
-        SELECT
-          a.id, a.path, a.title, a.description, a.tags, a.markdown,
-          a.updated_at AS "updatedAt",
-          GREATEST(
-            similarity(a.title, ${query}),
-            COALESCE(similarity(a.description, ${query}), 0),
-            similarity(a.markdown, ${query})
-          ) AS score
-        FROM articles a
-        WHERE a.status = 'PUBLISHED'
-          AND (
-            a.title ILIKE ${pattern}
-            OR a.description ILIKE ${pattern}
-            OR a.markdown ILIKE ${pattern}
-            OR ${query} = ANY(a.tags)
-          )
-      ),
+      WITH matched AS (${matched}),
       counted AS (
         SELECT COUNT(*)::int AS "totalCount" FROM matched
+      ),
+      paged AS (
+        SELECT id, score, "updatedAt"
+        FROM matched
+        ORDER BY score DESC, "updatedAt" DESC, id
+        LIMIT ${pageSize} OFFSET ${offset}
       )
-      SELECT m.*, c."totalCount"
-      FROM matched m, counted c
-      ORDER BY m.score DESC, m."updatedAt" DESC
-      LIMIT ${pageSize} OFFSET ${offset}
+      SELECT
+        c."totalCount", p.id, p.score, p."updatedAt",
+        a.path, a.title, a.description, a.tags, a.markdown
+      FROM counted c
+      LEFT JOIN paged p ON TRUE
+      LEFT JOIN articles a ON a.id = p.id
+      ORDER BY p.score DESC, p."updatedAt" DESC, p.id
     `,
   );
-
-  const totalCount = result[0]?.totalCount ?? 0;
-
-  const articles = result.map((row) => ({
-    ...row,
-    excerpt: generateExcerpt(row.markdown, query),
-    matchField: getMatchField(row.title, row.description, row.markdown, query),
-  }));
+  const totalCount = rows[0]?.totalCount ?? 0;
 
   return {
-    results: articles,
+    results: rows
+      .filter((row): row is RankedSearchRow => row.id !== null)
+      .map((row) => toSearchResult({ ...row, score: Number(row.score) }, query, terms)),
     totalCount,
     page,
     pageSize,
@@ -100,63 +92,94 @@ async function searchWithPgTrgm(
   };
 }
 
-/**
- * ParadeDB's BM25 index is substantially better at ranking long markdown
- * documents than an ILIKE predicate. Keep this query isolated so a missing
- * or incompatible pg_search index can safely fall back to pg_trgm below.
- */
-async function searchWithParadeDb(
+/** Picks the public fields explicitly: the article body must never leak out. */
+export function toSearchResult(
+  row: Omit<SearchResult, "excerpt" | "matchField"> & { markdown: string },
+  query: string,
+  terms: string[] = [],
+): SearchResult {
+  return {
+    id: row.id,
+    path: row.path,
+    title: row.title,
+    description: row.description,
+    tags: row.tags,
+    score: row.score,
+    excerpt: generateExcerpt(row.markdown, query, terms),
+    matchField: getMatchField(row.title, row.description, row.markdown, query, terms),
+    updatedAt: row.updatedAt,
+  };
+}
+
+async function searchWithPgTrgm(
   query: string,
   page: number,
   pageSize: number,
 ): Promise<SearchResults> {
-  const offset = (page - 1) * pageSize;
+  const pattern = `%${escapeLikePattern(query)}%`;
 
-  const result = await prisma.$queryRaw<
-    Array<{
-      id: string;
-      path: string;
-      title: string;
-      description: string | null;
-      tags: string[];
-      markdown: string;
-      updatedAt: Date;
-      score: number;
-      totalCount: number;
-    }>
-  >(
+  return runRankedSearch(
     Prisma.sql`
-      WITH matched AS (
-        SELECT
-          a.id, a.path, a.title, a.description, a.tags, a.markdown,
-          a.updated_at AS "updatedAt",
-          paradedb.score(a.id) AS score
-        FROM articles a
-        WHERE a.status = 'PUBLISHED'
-          AND (a.title @@@ ${query} OR a.description @@@ ${query} OR a.markdown @@@ ${query})
-      ), counted AS (
-        SELECT COUNT(*)::int AS "totalCount" FROM matched
-      )
-      SELECT m.*, c."totalCount"
-      FROM matched m, counted c
-      ORDER BY m.score DESC, m."updatedAt" DESC
-      LIMIT ${pageSize} OFFSET ${offset}
+      SELECT
+        a.id,
+        a.updated_at AS "updatedAt",
+        GREATEST(
+          similarity(a.title, ${query}),
+          COALESCE(similarity(a.description, ${query}), 0),
+          similarity(a.markdown, ${query})
+        ) AS score
+      FROM articles a
+      WHERE a.status = 'PUBLISHED'
+        AND (
+          a.title ILIKE ${pattern}
+          OR a.description ILIKE ${pattern}
+          OR a.markdown ILIKE ${pattern}
+          OR ${query} = ANY(a.tags)
+        )
     `,
+    [],
+    { query, page, pageSize },
   );
+}
 
-  const totalCount = result[0]?.totalCount ?? 0;
-  return {
-    results: result.map((row) => ({
-      ...row,
-      excerpt: generateExcerpt(row.markdown, query),
-      matchField: getMatchField(row.title, row.description, row.markdown, query),
-    })),
-    totalCount,
-    page,
-    pageSize,
-    totalPages: Math.max(1, Math.ceil(totalCount / pageSize)),
-    query,
-  };
+/**
+ * ParadeDB's BM25 index is substantially better at ranking long markdown
+ * documents than an ILIKE predicate. Keep this query isolated so a missing
+ * or incompatible pg_search index can safely fall back to pg_trgm below.
+ *
+ * The raw question is not a valid query: "校园卡怎么补办？" matches nothing and
+ * characters such as `(` are syntax errors, so only its key terms are sent.
+ */
+async function searchWithParadeDb(
+  query: string,
+  terms: string[],
+  page: number,
+  pageSize: number,
+): Promise<SearchResults> {
+  const lexicalQuery = terms.join(" OR ");
+
+  return runRankedSearch(
+    Prisma.sql`
+      SELECT
+        a.id,
+        a.updated_at AS "updatedAt",
+        paradedb.score(a.id) AS score
+      FROM articles a
+      WHERE a.status = 'PUBLISHED'
+        AND (
+          a.title @@@ ${lexicalQuery}
+          OR a.description @@@ ${lexicalQuery}
+          OR a.markdown @@@ ${lexicalQuery}
+          OR ${query} = ANY(a.tags)
+        )
+    `,
+    terms,
+    { query, page, pageSize },
+  );
+}
+
+function escapeLikePattern(value: string) {
+  return value.replace(/[\\%_]/g, (character) => `\\${character}`);
 }
 
 async function searchWithFallback(
@@ -176,15 +199,15 @@ async function searchWithFallback(
   const [articles, totalCount] = await Promise.all([
     prisma.article.findMany({
       where,
-    select: {
-      id: true,
-      path: true,
-      title: true,
-      description: true,
-      tags: true,
-      markdown: true,
-      updatedAt: true,
-    },
+      select: {
+        id: true,
+        path: true,
+        title: true,
+        description: true,
+        tags: true,
+        markdown: true,
+        updatedAt: true,
+      },
       orderBy: [{ updatedAt: "desc" }, { path: "asc" }],
       skip: (page - 1) * pageSize,
       take: pageSize,
@@ -193,23 +216,16 @@ async function searchWithFallback(
   ]);
 
   const scored = articles
-    .map((article) => ({
-      ...article,
-      score: computeFallbackScore(article, query),
-      matchField: getMatchField(
-        article.title,
-        article.description,
-        article.markdown,
+    .map((article) =>
+      toSearchResult(
+        { ...article, score: computeFallbackScore(article, query) },
         query,
       ),
-    }))
+    )
     .sort((a, b) => b.score - a.score);
 
   return {
-    results: scored.map((a) => ({
-      ...a,
-      excerpt: generateExcerpt(a.markdown, query),
-    })),
+    results: scored,
     totalCount,
     page,
     pageSize,
@@ -246,7 +262,7 @@ function computeFallbackScore(
   const plainText = extractMarkdownPlainText(article.markdown).toLowerCase();
   const occurrences = plainText.split(q).length - 1;
   if (occurrences > 0) {
-    score += Math.min(50, 50 + occurrences * 5);
+    score += Math.min(50, 20 + occurrences * 5);
   }
 
   return score;
@@ -257,29 +273,50 @@ function getMatchField(
   description: string | null,
   markdown: string,
   query: string,
+  terms: string[],
 ): string {
-  const q = query.toLowerCase();
-  if (title.toLowerCase().includes(q)) return "title";
-  if (description?.toLowerCase().includes(q)) return "description";
-  if (markdown.toLowerCase().includes(q)) return "content";
+  const needles = [query, ...terms].map((needle) => needle.toLowerCase());
+  const matches = (value: string | null) => {
+    const lowered = value?.toLowerCase();
+    return Boolean(lowered && needles.some((needle) => lowered.includes(needle)));
+  };
+
+  if (matches(title)) return "title";
+  if (matches(description)) return "description";
+  if (matches(markdown)) return "content";
   return "tags";
 }
 
-function generateExcerpt(markdown: string, query: string): string | null {
+function generateExcerpt(
+  markdown: string,
+  query: string,
+  terms: string[],
+): string | null {
   const plainText = extractMarkdownPlainText(markdown);
   if (!plainText) return null;
 
   const lowerText = plainText.toLowerCase();
-  const lowerQuery = query.toLowerCase();
-  const matchIndex = lowerText.indexOf(lowerQuery);
+  let matchIndex = -1;
+  let matchLength = 0;
+
+  // Prefer the exact query, then the most specific key term.
+  for (const needle of [query, ...terms]) {
+    matchIndex = lowerText.indexOf(needle.toLowerCase());
+    if (matchIndex !== -1) {
+      matchLength = needle.length;
+      break;
+    }
+  }
 
   if (matchIndex === -1) {
-    return `${plainText.slice(0, EXCERPT_WINDOW).trimEnd()}...`;
+    return plainText.length > EXCERPT_WINDOW
+      ? `${plainText.slice(0, EXCERPT_WINDOW).trimEnd()}...`
+      : plainText;
   }
 
   const half = Math.floor(EXCERPT_WINDOW / 2);
   let start = Math.max(0, matchIndex - half);
-  let end = Math.min(plainText.length, matchIndex + query.length + half);
+  let end = Math.min(plainText.length, matchIndex + matchLength + half);
 
   if (start > 0) {
     while (start > 0 && !isExcerptBoundary(plainText[start])) {
@@ -332,9 +369,17 @@ export async function searchArticles(options: {
     };
   }
 
-  if (await isPgSearchAvailable()) {
+  const terms = buildLexicalTerms(query);
+
+  if (terms.length > 0 && (await isExtensionAvailable("pg_search"))) {
     try {
-      return await searchWithParadeDb(query, page, pageSize);
+      const results = await searchWithParadeDb(query, terms, page, pageSize);
+
+      // BM25 matches whole tokens only. Partial words ("Swi") find nothing, so
+      // let the substring search below have a go instead of giving up.
+      if (results.totalCount > 0) {
+        return results;
+      }
     } catch (error) {
       // A ParadeDB index may not have been created yet; keep search usable
       // while an operator runs the migration or reindex command.
@@ -342,36 +387,34 @@ export async function searchArticles(options: {
     }
   }
 
-  const hasTrgm = await isPgTrgmAvailable();
-
-  if (hasTrgm) {
+  if (await isExtensionAvailable("pg_trgm")) {
     return searchWithPgTrgm(query, page, pageSize);
   }
   return searchWithFallback(query, page, pageSize);
 }
 
-const isPgSearchAvailable = cache(async (): Promise<boolean> => {
-  try {
-    const result = await prisma.$queryRaw<Array<{ installed: boolean }>>`
-      SELECT EXISTS (
-        SELECT 1 FROM pg_extension WHERE extname = 'pg_search'
-      ) AS "installed"
-    `;
-    return result[0]?.installed ?? false;
-  } catch {
-    return false;
-  }
-});
+/** Installed extensions do not disappear, so only positive answers are kept. */
+const availableExtensions = new Set<string>();
 
-const isPgTrgmAvailable = cache(async (): Promise<boolean> => {
+async function isExtensionAvailable(name: "pg_search" | "pg_trgm") {
+  if (availableExtensions.has(name)) {
+    return true;
+  }
+
   try {
     const result = await prisma.$queryRaw<Array<{ installed: boolean }>>`
       SELECT EXISTS (
-        SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm'
+        SELECT 1 FROM pg_extension WHERE extname = ${name}
       ) AS "installed"
     `;
-    return result[0]?.installed ?? false;
+    const installed = result[0]?.installed ?? false;
+
+    if (installed) {
+      availableExtensions.add(name);
+    }
+
+    return installed;
   } catch {
     return false;
   }
-});
+}

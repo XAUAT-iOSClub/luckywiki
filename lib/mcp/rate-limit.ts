@@ -4,7 +4,7 @@
  */
 import { NextResponse } from "next/server";
 import { checkDistributedRateLimit } from "@/lib/rate-limit";
-import { getIdentityKey, type McpIdentity } from "./auth";
+import { getIdentityKey, getIdentityRateLimit, type McpIdentity } from "./auth";
 
 // 默认每小时 200 次（李哥说"先试试 200"）
 const DEFAULT_LIMIT = 200;
@@ -42,7 +42,7 @@ function getClientIp(request?: Request): string {
 /**
  * 公开 /api/v1 只读接口限流。
  * 返回 null 表示放行；否则返回限流重置时间戳（用于 429 响应）。
- * Redis 不可用时静默放行（本地开发）。
+ * Redis 不可用时放行并记录日志。
  */
 export async function checkPublicApiRateLimit(
   identity: McpIdentity | null,
@@ -59,19 +59,22 @@ export async function checkPublicApiRateLimit(
       return result.allowed ? null : result.resetAt;
     }
 
-    // rateLimit 为 null 表示该 Key 未配置限额
-    if (identity.rateLimit === null) {
+    // null 表示该 Key 不限流
+    const limit = getIdentityRateLimit(identity);
+    if (limit === null) {
       return null;
     }
 
     const config = getRateLimitConfig();
     const result = await checkRateLimit(
       getIdentityKey(identity),
-      identity.rateLimit,
+      limit,
       config.windowMs,
     );
     return result.allowed ? null : result.resetAt;
-  } catch {
+  } catch (error) {
+    // 只读公开接口在 Redis 故障时放行，但必须留下日志，否则限流失效无人知晓
+    console.warn("[api/v1] rate limiting is unavailable, allowing the request", error);
     return null;
   }
 }

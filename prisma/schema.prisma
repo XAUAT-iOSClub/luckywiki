@@ -234,7 +234,7 @@ model McpApiKey {
   prefix      String   // key 前缀（前 8 位），用于展示
   userId      String   @map("user_id")
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  // 限流配置：每 24 小时最大调用次数，null = 不限制
+  // 限流配置：每小时最大调用次数，null = 不限制
   rateLimit   Int?     @map("rate_limit")
   // 使用统计
   lastUsedAt  DateTime? @map("last_used_at")

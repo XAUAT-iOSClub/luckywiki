@@ -1,9 +1,17 @@
 "use client";
 
 import type { ChangeEvent, ClipboardEvent, FormEvent } from "react";
-import { useActionState, useCallback, useEffect, useRef, useState } from "react";
+import {
+  useActionState,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
 import Editor from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
@@ -83,13 +91,30 @@ import {
   type ArticleSummaryAction,
 } from "@/lib/articles/summary-contract";
 import type { PathChangePreview } from "@/lib/articles/path-change";
-import { formatTemplate } from "@/lib/i18n/format";
-import { useT } from "@/lib/i18n/provider";
+import { useArticleDraft } from "@/hooks/use-article-draft";
+import {
+  getArticleDraftKey,
+  isSameArticleDraft,
+  type ArticleDraft,
+  type ArticleDraftValues,
+} from "@/lib/articles/draft-storage";
+import { formatDateTime, formatTemplate } from "@/lib/i18n/format";
+import { useLocale, useT } from "@/lib/i18n/provider";
 import { buildImageHtml, buildImageMarkdown } from "@/lib/media/markdown";
+import { navigateAfterAction } from "@/lib/navigate-after-action";
 import { canonicalizePath } from "@/lib/wiki/path";
 import { cn } from "@/lib/utils";
 
+const monacoLoading = (
+  <div className="flex items-center justify-center h-full text-muted-foreground">
+    <Loader2 className="size-5 animate-spin mr-2" />
+    Loading editor...
+  </div>
+);
+
 type ArticleEditorProps = {
+  /** Omitted while creating a new article. */
+  articleId?: string;
   action: (state: FormActionState, formData: FormData) => Promise<FormActionState>;
   initialState: FormActionState;
   initialValues?: {
@@ -100,6 +125,8 @@ type ArticleEditorProps = {
     editor: string | null;
     markdown: string;
     status: ArticleStatus;
+    /** Version this editor starts from, used to detect concurrent edits. */
+    updatedAt: string;
   };
   summaryAction?: ArticleSummaryAction;
   /** Server-side preview of a path change while editing an existing article. */
@@ -109,7 +136,22 @@ type ArticleEditorProps = {
   exportHref?: string;
 };
 
+function toDraftValues(
+  article?: ArticleEditorProps["initialValues"],
+): ArticleDraftValues {
+  return {
+    title: article?.title ?? "",
+    path: article?.path ?? "",
+    description: article?.description ?? "",
+    tags: article?.tags.join(", ") ?? "",
+    editor: article?.editor ?? "markdown",
+    markdown: article?.markdown ?? "",
+    status: article?.status ?? ArticleStatus.DRAFT,
+  };
+}
+
 export function ArticleEditor({
+  articleId,
   action,
   initialState,
   initialValues,
@@ -119,12 +161,12 @@ export function ArticleEditor({
   historyHref,
   exportHref,
 }: ArticleEditorProps) {
-  const router = useRouter();
-  const [state, formAction] = useActionState(action, initialState);
   const t = useT();
+  const locale = useLocale();
   const { resolvedTheme } = useTheme();
   const formRef = useRef<HTMLFormElement | null>(null);
   const pathConfirmedRef = useRef(false);
+  const submitterRef = useRef<HTMLElement | null>(null);
   const [title, setTitle] = useState(initialValues?.title ?? "");
   const [path, setPath] = useState(initialValues?.path ?? "");
   const [description, setDescription] = useState(initialValues?.description ?? "");
@@ -134,6 +176,24 @@ export function ArticleEditor({
   const [status, setStatus] = useState<ArticleStatus>(
     initialValues?.status ?? ArticleStatus.DRAFT,
   );
+  const [baseUpdatedAt, setBaseUpdatedAt] = useState(initialValues?.updatedAt ?? "");
+  /** The stored version that unsaved changes are measured against. */
+  const [baseline, setBaseline] = useState(() => ({
+    values: toDraftValues(initialValues),
+    updatedAt: initialValues?.updatedAt ?? "",
+  }));
+  const [isSaved, setIsSaved] = useState(false);
+  const values = useMemo<ArticleDraftValues>(
+    () => ({ title, path, description, tags, editor: editorName, markdown, status }),
+    [title, path, description, tags, editorName, markdown, status],
+  );
+  const { clearDraft, discardPendingDraft, dismissPendingDraft, pendingDraft } =
+    useArticleDraft({
+      storageKey: getArticleDraftKey(articleId),
+      values,
+      initialValues: baseline.values,
+      baseUpdatedAt,
+    });
   const [isPathPickerOpen, setIsPathPickerOpen] = useState(false);
   const [isPathConfirmOpen, setIsPathConfirmOpen] = useState(false);
   const [isPreviewingPath, setIsPreviewingPath] = useState(false);
@@ -151,6 +211,41 @@ export function ArticleEditor({
   const monacoEditorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const previewContainerRef = useRef<HTMLDivElement | null>(null);
   const isSyncingRef = useRef(false);
+  // Next.js hides visited pages instead of unmounting them, which runs effect
+  // cleanups. Monaco disposes itself in its cleanup but cannot start again, so
+  // it is unmounted together with the page and mounted anew when it is shown.
+  const [isMonacoMounted, setIsMonacoMounted] = useState(false);
+  useLayoutEffect(() => {
+    // Being shown again is only observable through an effect.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setIsMonacoMounted(true);
+    return () => {
+      monacoEditorRef.current = null;
+      setIsMonacoMounted(false);
+    };
+  }, []);
+  // Monaco owns the text and only reports changes. As a controlled input it
+  // dropped characters: whenever a key was pressed before React had caught up
+  // with the previous one, the outdated `value` was written back over it. Text
+  // that comes from elsewhere is therefore pushed in once, explicitly.
+  const [replacement, setReplacement] = useState<{ text: string } | null>(null);
+  const appliedReplacementRef = useRef<{ text: string } | null>(null);
+  useEffect(() => {
+    if (!replacement || appliedReplacementRef.current === replacement) return;
+
+    appliedReplacementRef.current = replacement;
+    const monacoEditor = monacoEditorRef.current;
+    const model = monacoEditor?.getModel();
+
+    // Without a mounted editor there is nothing to do: it starts from `markdown`.
+    if (!monacoEditor || !model || model.getValue() === replacement.text) return;
+
+    monacoEditor.pushUndoStop();
+    monacoEditor.executeEdits("replace", [
+      { range: model.getFullModelRange(), text: replacement.text },
+    ]);
+    monacoEditor.pushUndoStop();
+  }, [replacement]);
   const modeRef = useRef(mode);
   useEffect(() => {
     modeRef.current = mode;
@@ -342,12 +437,65 @@ export function ArticleEditor({
     }
   }
 
-  useEffect(() => {
-    if (state.success?.startsWith("/")) {
-      router.push(state.success);
-      router.refresh();
+  function applyValues(next: ArticleDraftValues) {
+    setTitle(next.title);
+    setPath(next.path);
+    setDescription(next.description);
+    setTags(next.tags);
+    setEditorName(next.editor);
+    setMarkdown(next.markdown);
+    setReplacement({ text: next.markdown });
+    setStatus(next.status);
+    setSummaryIsAi(false);
+  }
+
+  function restoreDraft(draft: ArticleDraft) {
+    applyValues(draft);
+    // Keep the version the draft was written against. If the article has moved
+    // on since then, saving reports the conflict instead of hiding it.
+    setBaseUpdatedAt(draft.baseUpdatedAt);
+    dismissPendingDraft();
+  }
+
+  // Next.js keeps visited pages mounted and refreshes the open page after a
+  // Server Action, so a newer version can arrive at any time. It is adopted
+  // only when that loses nothing. Otherwise the editor keeps its text and its
+  // old base version, and saving reports the conflict.
+  if (
+    initialValues &&
+    initialValues.updatedAt !== baseline.updatedAt &&
+    (isSaved || isSameArticleDraft(values, baseline.values))
+  ) {
+    const latest = toDraftValues(initialValues);
+    setBaseline({ values: latest, updatedAt: initialValues.updatedAt });
+    setBaseUpdatedAt(initialValues.updatedAt);
+    setIsSaved(false);
+    applyValues(latest);
+  }
+
+  async function saveArticle(
+    previousState: FormActionState,
+    formData: FormData,
+  ): Promise<FormActionState> {
+    const result = await action(previousState, formData);
+
+    if (result.success?.startsWith("/")) {
+      clearDraft();
+      setIsSaved(true);
+
+      if (!initialValues) {
+        // The browser may restore this page from its back/forward cache. It
+        // must not offer the article that was just created a second time.
+        applyValues(toDraftValues());
+      }
+
+      navigateAfterAction(result.success);
     }
-  }, [router, state.success]);
+
+    return result;
+  }
+
+  const [state, formAction] = useActionState(saveArticle, initialState);
 
   const insertMarkdownAtCursor = useCallback((snippet: string) => {
     const monacoEditor = monacoEditorRef.current;
@@ -536,6 +684,7 @@ export function ArticleEditor({
     }
 
     event.preventDefault();
+    submitterRef.current = (event.nativeEvent as SubmitEvent).submitter;
     setPathPreview(null);
     setPathPreviewError(null);
     setIsPathConfirmOpen(true);
@@ -557,7 +706,10 @@ export function ArticleEditor({
   function handlePathConfirm() {
     setIsPathConfirmOpen(false);
     pathConfirmedRef.current = true;
-    formRef.current?.requestSubmit();
+    // Keep the original button: "overwrite" is sent by the one that was pressed.
+    formRef.current?.requestSubmit(
+      submitterRef.current?.isConnected ? submitterRef.current : null,
+    );
     // requestSubmit fires the submit event synchronously; reset afterwards so a
     // later edit still goes through the confirmation again.
     pathConfirmedRef.current = false;
@@ -603,6 +755,7 @@ export function ArticleEditor({
       <input type="hidden" name="editor" value={editorName} />
       <input type="hidden" name="description" value={description} />
       <input type="hidden" name="markdown" value={markdown} />
+      <input type="hidden" name="baseUpdatedAt" value={baseUpdatedAt} />
       <input type="hidden" name="rewriteLinks" value={rewriteLinks ? "1" : "0"} />
 
       {/* Main Working Area: Editor & Preview */}
@@ -866,19 +1019,6 @@ export function ArticleEditor({
 
           {/* Right: Actions */}
           <div className="flex items-center gap-1.5">
-            {(state.error || state.success) && (
-              <div
-                className={cn(
-                  "hidden max-w-[220px] truncate text-[12px] lg:block",
-                  state.error
-                    ? "text-destructive"
-                    : "text-emerald-600 dark:text-emerald-400",
-                )}
-              >
-                {state.error || state.success}
-              </div>
-            )}
-
             {exportHref ? (
               <Button
                 asChild
@@ -1156,6 +1296,44 @@ export function ArticleEditor({
           </div>
         </div>
 
+        {pendingDraft ? (
+          <EditorNotice tone="info">
+            <span className="min-w-0 flex-1">
+              {formatTemplate(t.admin.articleEditor.draftFound, {
+                time: formatDateTime(locale, new Date(pendingDraft.savedAt)),
+              })}
+            </span>
+            <Button onClick={() => restoreDraft(pendingDraft)} size="sm" type="button">
+              {t.admin.articleEditor.draftRestore}
+            </Button>
+            <Button onClick={discardPendingDraft} size="sm" type="button" variant="ghost">
+              {t.admin.articleEditor.draftDiscard}
+            </Button>
+          </EditorNotice>
+        ) : null}
+
+        {state.error ? (
+          <EditorNotice tone="error">
+            <AlertCircle className="size-4 shrink-0 text-destructive" />
+            <span className="min-w-0 flex-1">
+              {state.error}
+              {state.conflict ? ` ${t.admin.articleEditor.conflictHint}` : null}
+            </span>
+            {state.conflict && historyHref ? (
+              <Button asChild size="sm" variant="ghost">
+                <a href={historyHref} rel="noreferrer" target="_blank">
+                  {t.admin.articleEditor.conflictReview}
+                </a>
+              </Button>
+            ) : null}
+            {state.conflict ? (
+              <Button name="overwrite" size="sm" type="submit" value="1" variant="outline">
+                {t.admin.articleEditor.conflictOverwrite}
+              </Button>
+            ) : null}
+          </EditorNotice>
+        ) : null}
+
         <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-2 lg:divide-x lg:divide-border/60">
           {/* Markdown Editor Side */}
           <div className={cn(
@@ -1165,58 +1343,57 @@ export function ArticleEditor({
           )}>
             <div className="flex-1 flex flex-col min-h-0">
                 <div className="flex-1 min-h-0">
-                  <Editor
-                    defaultLanguage={isHtmlEditor ? "html" : "markdown"}
-                    value={markdown}
-                    onChange={(value) => setMarkdown(value ?? "")}
-                    onMount={(editor, _monaco) => {
-                      monacoEditorRef.current = editor;
+                  {isMonacoMounted ? (
+                    <Editor
+                      defaultLanguage={isHtmlEditor ? "html" : "markdown"}
+                      defaultValue={markdown}
+                      onChange={(value) => setMarkdown(value ?? "")}
+                      onMount={(editor) => {
+                        monacoEditorRef.current = editor;
 
-                      if (!isHtmlEditor) {
-                        editor.onDidScrollChange(() => {
-                          if (modeRef.current !== "split" || isSyncingRef.current) return;
-                          isSyncingRef.current = true;
-                          syncEditorToPreview();
-                          window.requestAnimationFrame(() => {
+                        if (!isHtmlEditor) {
+                          editor.onDidScrollChange(() => {
+                            if (modeRef.current !== "split" || isSyncingRef.current) return;
+                            isSyncingRef.current = true;
+                            syncEditorToPreview();
                             window.requestAnimationFrame(() => {
-                              isSyncingRef.current = false;
+                              window.requestAnimationFrame(() => {
+                                isSyncingRef.current = false;
+                              });
                             });
                           });
-                        });
-                      }
+                        }
 
-                      editor.getContainerDomNode()?.addEventListener("paste", (e) => {
-                        handleMarkdownPaste(e as unknown as ClipboardEvent<HTMLTextAreaElement>);
-                      });
-                    }}
-                    theme={resolvedTheme === "dark" ? "vs-dark" : "light"}
-                    options={{
-                      wordWrap: "on",
-                      minimap: { enabled: false },
-                      lineNumbers: "on",
-                      scrollBeyondLastLine: false,
-                      automaticLayout: true,
-                      fontSize: 13,
-                      lineHeight: 22,
-                      fontFamily: '"SFMono-Regular", ui-monospace, Menlo, Monaco, Consolas, monospace',
-                      renderWhitespace: "selection",
-                      padding: { top: 16, bottom: 16 },
-                      lineNumbersMinChars: 3,
-                      glyphMargin: false,
-                      folding: true,
-                      lineDecorationsWidth: 0,
-                      scrollbar: {
-                        verticalScrollbarSize: 8,
-                        horizontalScrollbarSize: 8,
-                      },
-                    }}
-                    loading={
-                      <div className="flex items-center justify-center h-full text-muted-foreground">
-                        <Loader2 className="size-5 animate-spin mr-2" />
-                        Loading editor...
-                      </div>
-                    }
-                  />
+                        editor.getContainerDomNode()?.addEventListener("paste", (e) => {
+                          handleMarkdownPaste(e as unknown as ClipboardEvent<HTMLTextAreaElement>);
+                        });
+                      }}
+                      theme={resolvedTheme === "dark" ? "vs-dark" : "light"}
+                      options={{
+                        wordWrap: "on",
+                        minimap: { enabled: false },
+                        lineNumbers: "on",
+                        scrollBeyondLastLine: false,
+                        automaticLayout: true,
+                        fontSize: 13,
+                        lineHeight: 22,
+                        fontFamily: '"SFMono-Regular", ui-monospace, Menlo, Monaco, Consolas, monospace',
+                        renderWhitespace: "selection",
+                        padding: { top: 16, bottom: 16 },
+                        lineNumbersMinChars: 3,
+                        glyphMargin: false,
+                        folding: true,
+                        lineDecorationsWidth: 0,
+                        scrollbar: {
+                          verticalScrollbarSize: 8,
+                          horizontalScrollbarSize: 8,
+                        },
+                      }}
+                      loading={monacoLoading}
+                    />
+                  ) : (
+                    monacoLoading
+                  )}
                 </div>
                 <div className="flex shrink-0 items-center justify-between gap-4 border-t border-border/60 px-4 py-2">
                   <p className="truncate text-[11px] text-muted-foreground">
@@ -1265,6 +1442,7 @@ export function ArticleEditor({
                     )}
                   </div>
                   <MarkdownRenderer
+                    includeSourceLines
                     linkToSectionLabel={t.common.linkToSection}
                     markdown={markdown || t.admin.articleEditor.previewFallback}
                   />
@@ -1402,5 +1580,27 @@ export function ArticleEditor({
         </DialogContent>
       </Dialog>
     </form>
+  );
+}
+
+function EditorNotice({
+  children,
+  tone,
+}: {
+  children: ReactNode;
+  tone: "error" | "info";
+}) {
+  return (
+    <div
+      className={cn(
+        "flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2 text-[12.5px]",
+        tone === "error"
+          ? "border-destructive/30 bg-destructive/5 text-destructive"
+          : "border-border/60 bg-muted/40 text-foreground",
+      )}
+      role={tone === "error" ? "alert" : "status"}
+    >
+      {children}
+    </div>
   );
 }

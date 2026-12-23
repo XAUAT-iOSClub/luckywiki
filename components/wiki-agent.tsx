@@ -2,7 +2,9 @@
 
 import Link from "next/link";
 import {
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -16,7 +18,6 @@ import {
   Sparkles,
   Square,
 } from "lucide-react";
-import { MarkdownRenderer } from "@/components/markdown-renderer";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import {
@@ -35,8 +36,18 @@ import { Textarea } from "@/components/ui/textarea";
 import { resolveAgentMessageContentOnError } from "@/lib/agent/message-state";
 import { buildWikiHref } from "@/lib/wiki/path";
 import { useLocale, useT } from "@/lib/i18n/provider";
+import { AGENT_MAX_MESSAGE_CHARS, AGENT_MAX_MESSAGES } from "@/types/agent";
 import type { AgentLocale } from "@/types/agent";
 import type { AgentToolCallEvent } from "@/types/agent";
+
+// The sidebar links here from every page, and prefetching that link downloads
+// this page's code. The Markdown pipeline is only needed once there is an
+// answer, so readers who never open the chat do not pay for it.
+const MarkdownRenderer = lazy(() =>
+  import("@/components/markdown-renderer").then((module) => ({
+    default: module.MarkdownRenderer,
+  })),
+);
 
 type AgentSource = {
   path: string;
@@ -219,13 +230,19 @@ export function WikiAgent() {
                 (message.role === "user" || message.role === "assistant") &&
                 message.content.trim().length > 0,
             )
+            // The server rejects longer conversations, so send the latest turns.
+            .slice(-AGENT_MAX_MESSAGES)
             .map((message) => ({
               role: message.role,
-              content: message.content,
+              content: message.content.slice(0, AGENT_MAX_MESSAGE_CHARS),
             })),
         }),
         signal: controller.signal,
       });
+
+      if (response.status === 429) {
+        throw new Error(t.agent.errors.rateLimited);
+      }
 
       if (!response.ok || !response.body) {
         throw new Error(t.agent.errors.generic);
@@ -417,6 +434,7 @@ export function WikiAgent() {
               onKeyDown={handleKeyDown}
               placeholder={t.agent.inputPlaceholder}
               rows={1}
+              maxLength={AGENT_MAX_MESSAGE_CHARS}
               className="min-h-11 resize-none rounded-lg border-input bg-card py-3 pl-3.5 pr-12 text-[13.5px] leading-6 transition-colors placeholder:text-muted-foreground/70"
             />
             <div className="absolute bottom-2 right-2 flex items-center gap-1">
@@ -492,11 +510,18 @@ const AgentMessageRow = memo(
                   {isStreaming ? (
                     <span className="whitespace-pre-wrap">{message.content}</span>
                   ) : (
-                    <MarkdownRenderer
-                      className="text-[13.5px] leading-6"
-                      linkToSectionLabel={linkToSectionLabel}
-                      markdown={message.content}
-                    />
+                    // Keep the plain text on screen while the renderer loads.
+                    <Suspense
+                      fallback={
+                        <span className="whitespace-pre-wrap">{message.content}</span>
+                      }
+                    >
+                      <MarkdownRenderer
+                        className="text-[13.5px] leading-6"
+                        linkToSectionLabel={linkToSectionLabel}
+                        markdown={message.content}
+                      />
+                    </Suspense>
                   )}
                 </BubbleContent>
               </Bubble>

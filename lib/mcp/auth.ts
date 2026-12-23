@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { validateApiKey } from "./api-keys";
+import { DEFAULT_RATE_LIMIT, validateApiKey } from "./api-keys";
 
 export type McpIdentity = {
   type: "api-key";
@@ -63,12 +63,10 @@ export async function validateMcpApiKey(request: NextRequest): Promise<McpIdenti
 
   // 2. 回退到环境变量全局 Key（开发/内部调用用）
   if (validateGlobalKey(token)) {
-    const limit = process.env.MCP_RATE_LIMIT
-      ? parseInt(process.env.MCP_RATE_LIMIT, 10)
-      : null;
+    const limit = Number.parseInt(process.env.MCP_RATE_LIMIT ?? "", 10);
     return {
       type: "global-key",
-      rateLimit: limit,
+      rateLimit: Number.isNaN(limit) ? null : limit,
     };
   }
 
@@ -84,8 +82,10 @@ export function getIdentityKey(identity: McpIdentity): string {
 }
 
 /**
- * 获取调用者的限流配额（null = 不限制）
+ * 获取调用者的限流配额（null = 不限制）。
+ * 历史数据里的 0 或负数不是有效配额，按默认值处理，不能当作不限流。
  */
 export function getIdentityRateLimit(identity: McpIdentity): number | null {
-  return identity.rateLimit;
+  if (identity.rateLimit === null) return null;
+  return identity.rateLimit > 0 ? identity.rateLimit : DEFAULT_RATE_LIMIT;
 }

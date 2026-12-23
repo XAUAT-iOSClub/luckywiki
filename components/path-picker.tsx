@@ -59,7 +59,7 @@ export function PathPicker({
     }
 
     fetchTree();
-  }, [open, tree]);
+  }, [locale, open, tree]);
 
   const normalizedSearchQuery = searchQuery.trim().toLowerCase();
   const filteredTree = React.useMemo(() => {

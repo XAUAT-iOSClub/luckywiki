@@ -37,10 +37,21 @@ export default async function EditArticlePage({
     <div className="flex flex-col flex-1 min-h-0">
       <ArticleEditor
         action={updateArticleAction.bind(null, article.id, lang)}
+        articleId={article.id}
         exportHref={`/api/admin/articles/${article.id}/export`}
         historyHref={localizeHref(lang, `/admin/articles/${article.id}/history`)}
         initialState={{}}
-        initialValues={article}
+        initialValues={{
+          title: article.title,
+          path: article.path,
+          description: article.description,
+          tags: article.tags,
+          editor: article.editor,
+          markdown: article.markdown,
+          status: article.status,
+          updatedAt: article.updatedAt.toISOString(),
+        }}
+        key={article.id}
         previewAction={previewArticlePathChangeAction.bind(null, article.id, lang)}
         summaryAction={summaryAction}
         submitLabel={dictionary.admin.saveArticleChanges}

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { Locale } from "@/lib/i18n/config";
 import type { Dictionary } from "@/lib/i18n/get-dictionary";
+import { AGENT_MAX_MESSAGE_CHARS, AGENT_MAX_MESSAGES } from "@/types/agent";
 import type { AgentChatMessage, AgentSource, AgentToolCallEvent, RetrievedAgentChunk } from "@/types/agent";
 
 const agentRequestSchema = z.object({
@@ -10,16 +11,18 @@ const agentRequestSchema = z.object({
     .array(
       z.object({
         role: z.enum(["user", "assistant"]),
-        content: z.string().trim().min(1).max(4000),
+        content: z.string().trim().min(1).max(AGENT_MAX_MESSAGE_CHARS),
       }),
     )
     .min(1)
-    .max(12),
+    .max(AGENT_MAX_MESSAGES),
 });
 
 export async function createAgentRouteResponse(
   request: Request,
   deps: {
+    /** Runs before any model or embedding call, because those cost money. */
+    checkRateLimit?: () => Promise<{ allowed: boolean; resetAt: number }>;
     getDictionary: (locale: Locale) => Promise<Dictionary>;
     retrieveRelevantChunks: (
       query: string,
@@ -36,7 +39,9 @@ export async function createAgentRouteResponse(
     }) => Promise<void>;
   },
 ) {
-  const rawPayload = sanitizeAgentRequestPayload(await request.json());
+  const rawPayload = sanitizeAgentRequestPayload(
+    await request.json().catch(() => null),
+  );
   const payload = agentRequestSchema.safeParse(rawPayload);
 
   if (!payload.success) {
@@ -59,6 +64,32 @@ export async function createAgentRouteResponse(
       },
       { status: 400 },
     );
+  }
+
+  if (deps.checkRateLimit) {
+    let rateLimit: { allowed: boolean; resetAt: number };
+
+    try {
+      rateLimit = await deps.checkRateLimit();
+    } catch (error) {
+      // Fail closed: an unlimited public endpoint would spend the API budget.
+      console.error("[agent] rate limit check failed", error);
+      return NextResponse.json(
+        { error: dictionary.agent.errors.generic },
+        { status: 503 },
+      );
+    }
+
+    if (!rateLimit.allowed) {
+      const retryAfter = Math.max(
+        1,
+        Math.ceil((rateLimit.resetAt - Date.now()) / 1000),
+      );
+      return NextResponse.json(
+        { error: dictionary.agent.errors.rateLimited },
+        { status: 429, headers: { "Retry-After": String(retryAfter) } },
+      );
+    }
   }
 
   const stream = new ReadableStream<Uint8Array>({

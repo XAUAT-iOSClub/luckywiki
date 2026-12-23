@@ -1,6 +1,7 @@
 import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
+  deleteWikiPathResolutionCache,
   readWikiPathResolutionCache,
   resolveWikiPathDecision,
   writeWikiPathResolutionCache,
@@ -44,26 +45,69 @@ export async function lookupWikiPath(path: string) {
  * reuse wrong for up to the TTL (a newly created article at an old path could
  * still be redirected somewhere else), while a stale "none" only means the old
  * URL is not redirected for a few seconds after a move.
+ *
+ * Pass `waitUntil` so a refresh of a stale entry can outlive the response.
  */
-export async function resolveWikiPath(path: string): Promise<WikiPathResolution> {
+export async function resolveWikiPath(
+  path: string,
+  options: {
+    waitUntil?: (promise: Promise<unknown>) => void;
+    lookup?: typeof lookupWikiPath;
+  } = {},
+): Promise<WikiPathResolution> {
+  const lookup = options.lookup ?? lookupWikiPath;
   const cached = readWikiPathResolutionCache(path);
 
-  if (cached) {
-    return cached;
+  if (cached && !cached.stale) {
+    return cached.resolution;
+  }
+
+  if (cached && options.waitUntil) {
+    options.waitUntil(refreshWikiPathResolution(path, lookup));
+    return cached.resolution;
   }
 
   try {
-    const resolution = await lookupWikiPath(path);
-
-    if (resolution.type === "none") {
-      writeWikiPathResolutionCache(path, resolution);
-    }
-
-    return resolution;
+    return await lookupAndCache(path, lookup);
   } catch (error) {
     console.error("[wiki-redirect] resolution failed, falling back to the page", error);
     return { type: "none" };
   }
+}
+
+async function lookupAndCache(path: string, lookup: typeof lookupWikiPath) {
+  const resolution = await lookup(path);
+
+  if (resolution.type === "none") {
+    writeWikiPathResolutionCache(path, resolution);
+  } else {
+    deleteWikiPathResolutionCache(path);
+  }
+
+  return resolution;
+}
+
+const pendingRefreshes = new Map<string, Promise<void>>();
+
+/** Concurrent requests for one stale page share a single database lookup. */
+function refreshWikiPathResolution(path: string, lookup: typeof lookupWikiPath) {
+  const pending = pendingRefreshes.get(path);
+
+  if (pending) {
+    return pending;
+  }
+
+  const refresh = lookupAndCache(path, lookup)
+    .then(() => undefined)
+    .catch((error) => {
+      console.error("[wiki-redirect] background refresh failed", error);
+    })
+    .finally(() => {
+      pendingRefreshes.delete(path);
+    });
+
+  pendingRefreshes.set(path, refresh);
+  return refresh;
 }
 
 /** Removes redirects that would shadow a path an article is about to occupy. */

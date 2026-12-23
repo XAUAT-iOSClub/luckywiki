@@ -2,9 +2,8 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { Calendar } from "lucide-react";
-import { MarkdownRenderer } from "@/components/markdown-renderer";
+import { WikiArticleBody } from "@/components/wiki-article-body";
 import { WikiArticleLayout } from "@/components/wiki-article-layout";
-import { WikiHtmlRenderer } from "@/components/wiki-html-renderer";
 import { WikiToc } from "@/components/wiki-toc";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
@@ -102,11 +101,10 @@ export default async function WikiArticlePage({
   }
 
   const articleHref = buildWikiHref(article.path, lang);
-  const tocMarkdown = article.editor === "html" ? "" : article.markdown;
   const hasInitialToc =
     article.editor === "html"
       ? hasHtmlHeadings(article.markdown)
-      : hasMarkdownHeadings(tocMarkdown);
+      : hasMarkdownHeadings(article.markdown);
   const publishedDate = article.publishedAt
     ? formatDate(lang, article.publishedAt, {
       month: "long",
@@ -153,17 +151,14 @@ export default async function WikiArticlePage({
       <WikiArticleLayout
         hasInitialToc={hasInitialToc}
         key={article.id}
-        toc={<WikiToc markdown={tocMarkdown} />}
+        toc={<WikiToc contentKey={article.updatedAt.toISOString()} />}
       >
         <article>
-          {article.editor === "html" ? (
-            <WikiHtmlRenderer html={article.markdown} />
-          ) : (
-            <MarkdownRenderer
-              linkToSectionLabel={dictionary.common.linkToSection}
-              markdown={article.markdown}
-            />
-          )}
+          <WikiArticleBody
+            content={article.markdown}
+            format={article.editor === "html" ? "html" : "markdown"}
+            linkToSectionLabel={dictionary.common.linkToSection}
+          />
         </article>
 
         <div>

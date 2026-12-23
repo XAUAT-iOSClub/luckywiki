@@ -74,7 +74,7 @@ LuckyWiki 是一个 **以 Markdown 为核心、按路径组织内容、支持中
 
 | 层 | 技术 / 版本 | 用途 |
 |---|---|---|
-| 框架 | **Next.js 16.2.5**（App Router） | RSC、Server Actions、Route Handlers、`proxy.ts`、`cacheComponents` |
+| 框架 | **Next.js 16.2.12**（App Router） | RSC、Server Actions、Route Handlers、`proxy.ts`、`cacheComponents` |
 | UI | React 19.2.4、Tailwind CSS 4、shadcn（style: `radix-nova`）、Radix UI、Lucide | 组件与样式 |
 | 语言 | TypeScript 5（`strict: true`） | 全栈类型约束 |
 | ORM | Prisma 7.8 + `@prisma/adapter-pg` | PostgreSQL 访问；客户端输出到 `generated/prisma` |
@@ -635,7 +635,7 @@ Guides/Next-16/Setup.md → "guides/next-16/setup"
 4. 未找到 → `notFound()`；
 5. 头部展示标题；标题下方展示 `description`（摘要，若存在）；随后是发布日期、标签 Badge、一级分类 Badge；
 6. 两栏布局：
-   - 正文：`editor === "html"` 用 `WikiHtmlRenderer`（`dangerouslySetInnerHTML`）；否则 `MarkdownRenderer`；
+   - 正文：`WikiArticleBody` 在服务端渲染并缓存。HTML 文章走 `WikiHtmlRenderer`（先经 `lib/html-sanitize.ts` 过滤），其余走 `MarkdownRenderer`；
    - 右侧：`WikiToc`（仅 Markdown，HTML 传空字符串）；
 7. 正文下方 `WikiComments`（Suspense，独立分页）；
 8. 注入 `ArticleJsonLd` 与 `BreadcrumbListJsonLd`。
@@ -742,7 +742,7 @@ Guides/Next-16/Setup.md → "guides/next-16/setup"
 
 - 使用 `useActionState(action, initialState)`；
 - 标题、路径、状态、标签、编辑器类型、描述、Markdown 都通过隐藏 `<input>` 随表单提交；
-- 成功后若返回以 `/` 开头的路径 → `router.push()` + `router.refresh()`；若是普通提示（如“已保存”）则留在页面。
+- 保存成功后用 `navigateAfterAction()` 整页跳转（原因见该文件注释）；若文章在编辑期间被他人更新，则提示冲突，可选择覆盖保存。未保存的修改会备份到 localStorage。
 
 **编辑器状态**
 
@@ -1018,7 +1018,7 @@ Guides/Next-16/Setup.md → "guides/next-16/setup"
 
 ### 11.6 HTML 文章
 
-- 阅读页：`WikiHtmlRenderer` 直接 `dangerouslySetInnerHTML`，没有 sanitize（作者/管理员可信输入为前提）。
+- 阅读页：`WikiHtmlRenderer` 是服务端组件，输出前经 `sanitizeArticleHtml()` 过滤：保留布局、样式、媒体、静态 SVG 和 https 嵌入，移除脚本、事件属性、`javascript:` 链接与表单。编辑器预览使用同一套过滤。
 - 编辑器预览：`HtmlPreview` 用 `<iframe sandbox="allow-scripts" srcDoc>`，注入 Tailwind CDN 和 Inter 字体。
 - **注意**：发布页没有加载 Tailwind CDN；如果 HTML 文章依赖 Tailwind 类，生产页面可能没有对应样式（构建时只扫描源码，不扫描数据库内容）。见“已知限制”。
 
@@ -1050,12 +1050,11 @@ Guides/Next-16/Setup.md → "guides/next-16/setup"
 ### 12.3 三级检索策略（`lib/search.ts`）
 
 ```text
-isPgSearchAvailable?
-  ├─ 是 → searchWithParadeDb()（BM25）
-  │        失败 → 降级
-  └─ 否 → isPgTrgmAvailable?
-            ├─ 是 → searchWithPgTrgm()（ILIKE + similarity）
-            └─ 否 → searchWithFallback()（Prisma contains + 应用层打分）
+buildLexicalTerms(query) 提取关键词（lib/search-query.ts，与 Agent 共用）
+  ├─ 有关键词且有 pg_search → searchWithParadeDb()（BM25）
+  │        出错或 0 条结果 → 继续降级
+  ├─ 有 pg_trgm → searchWithPgTrgm()（ILIKE + similarity）
+  └─ 否则 → searchWithFallback()（Prisma contains + 应用层打分）
 ```
 
 **ParadeDB BM25**
@@ -1710,7 +1709,7 @@ article-comments:{articleId}  // 单篇评论
 - 消息过期判断：文章当前 `updatedAt` 与消息不一致则丢弃
 - 本地运行需要 Vercel 环境（`vc link` + `vc env pull`）
 
-> 由于 Action 中 `await enqueueArticleEmbeddingSync(...)` 位于写库之后、且没有单独 try/catch，**队列不可用时创建/更新文章会返回“失败”提示，但数据库其实已经写入**。这是运维上需要注意的行为。
+> `enqueueArticleEmbeddingSync()` 不会抛错：入队失败只记录日志并返回 `false`，不影响已提交的写入与缓存失效。漏掉的索引会在下次保存或执行 `pnpm agent:index` 时补上。`updatedAt` 必须取自数据库行，否则消费端会丢弃消息。
 
 ---
 
@@ -1789,12 +1788,12 @@ article-comments:{articleId}  // 单篇评论
 
 ### 18.2 需要特别注意的风险
 
-1. **HTML 文章原样渲染**：`WikiHtmlRenderer` 使用 `dangerouslySetInnerHTML`，没有 sanitize。只应在作者完全可信时使用。
-2. **`/api/agent` 无鉴权/限流**：可被匿名刷 OpenAI 费用。
-3. **MCP Key 管理 API 只校验 session**：任何已登录用户都可以通过 API 为自己创建/撤销 Key（页面本身在 admin 布局内，普通 USER 进不去，但 API 可直连）。
+1. **HTML 文章过滤**：`lib/html-sanitize.ts` 按白名单过滤；`next.config.ts` 的 CSP 作为第二层，限制脚本来源、`<base>`、插件、表单目标与被嵌入。由于页面是预渲染的，CSP 仍允许内联脚本，不能代替过滤。
+2. **`/api/agent` 公开但限流**：默认每分钟 10 次、每天 200 次（`AGENT_RATE_LIMIT_*`）；限流服务不可用时拒绝请求。
+3. **MCP Key 管理 API** 仅限 AUTHOR / ROOT，每人最多 10 个有效 Key；不限流的 Key 只有 ROOT 能创建。
 4. **proxy 只检查 cookie 存在**：伪造一个同名 cookie 可以通过 proxy，但后续布局会拒绝。
-5. **没有 CSP**：XSS 防护主要依赖 Markdown sanitize 和作者可信。
-6. **登录 secret 有开发兜底**：生产必须设置强随机 `BETTER_AUTH_SECRET`。
+5. **CSP 允许内联脚本**：见第 1 条，XSS 防护仍以内容过滤为主。
+6. **登录 secret**：生产环境缺失或仍为仓库里的示例值时，登录与后台请求直接报错（`lib/auth/secret.ts`）。
 7. **MCP SSE 会话在内存**：多实例/Serverless 实例切换会导致会话丢失。
 8. **MCP 调用错误状态可能记成 success**：`handleMcpRequest` 内部捕获错误并通过 SSE/JSON 返回，外层 catch 很少触发。
 9. **全局 MCP Key 不记录审计日志**（没有 userId）。
@@ -2039,26 +2038,18 @@ pnpm agent:index
 
 按影响从高到低：
 
-1. **`/api/agent` 无鉴权、无限流**：公开可调用，可能产生费用/滥用风险。建议加登录、IP/用户限流或 Turnstile。
-2. **HTML 文章未 sanitize**：`dangerouslySetInnerHTML`；只适合可信作者。若开放投稿，应引入 sanitize 或限制 HTML 模式。
-3. **HTML 文章生产样式不完整**：Tailwind 只扫描源码，数据库中的类名不会生成；预览用 CDN 所以“预览正常、线上异常”。建议为 HTML 文章加载独立样式或允许 CDN（并评估安全）。
-4. **MCP Key API 权限边界**：API 只检查 session，普通 USER 可绕过页面直接创建自己的 Key；建议在 API 也加 `requireAuthorSession`/ROOT 判断。
-5. **MCP SSE 单实例**：会话与消息计数在进程内 Map；多实例/Serverless 冷启动会丢会话；`Last-Event-ID` 只发“已重连”通知，不重放消息。
-6. **MCP 审计状态可能不准**：协议错误在 `handleMcpRequest` 内部被吞掉，外层通常记录 success；限流日志的 method 固定为 `unknown`。
-7. **MCP 文档与代码不一致**：`get_categories` vs `list_categories`；pageSize 50 vs 20；429 错误码 `-32002` vs 实际 `-32000`。
-8. **队列失败会影响文章操作返回**：数据库已写入但队列投递失败时，Action 返回错误；用户可能重复提交。建议把投递失败降级为日志/后台补偿。
-9. **日志与业务写非同事务**：极端情况下日志可能缺失。
-10. **公开缓存不会自动感知外部写入**：手工 SQL/外部导入后需要手动失效或重新部署。
-11. **`/api/pages/[...path]` 不做路径规范化**：大小写/编码与数据库存储不一致时可能 404；且没有显式缓存头。
-12. **搜索兜底评分的正文词频无效**：`Math.min(50, 50 + occurrences*5)` 恒为 50。
-13. **没有文章删除功能**：`DELETE_ARTICLE` 只用于日志展示。
-14. **`getRateLimitConfig()` 未被使用**：MCP 限流实际由 Key 的 `rateLimit` / 环境变量在鉴权层决定。
-15. **`lib/mcp/api-keys.ts` 的 `revokeApiKey` 用软删除**：重复撤销返回 404；已撤销 Key 不再出现在列表。
-16. **`trustedOrigins` 固定包含 localhost**：生产环境也不会移除，通常无害，但可按需收紧。
-17. **`next-env.d.ts` 与 `generated/prisma` 不入库**：全新 clone 必须先 `pnpm install` / `prisma generate` 才能通过类型检查。
-18. **测试依赖环境变量**：`tests/prisma.test.ts` 在缺少 `DATABASE_URL` 时会临时补一个本地测试 URL；其余测试大多为纯函数/SSR，不依赖真实数据库。
-19. **国际化硬编码**：Agent 工具标签、部分兜底文案、MCP 页面文案有中文硬编码。
-20. **没有错误边界页面**：只有 `not-found.tsx` 与 `loading.tsx`，运行时异常会走 Next 默认错误页。
+1. **HTML 文章生产样式不完整**：Tailwind 只扫描源码，数据库中的类名不会生成；预览用 CDN 所以“预览正常、线上异常”。建议为 HTML 文章加载独立样式或允许 CDN（并评估安全）。
+2. **MCP SSE 单实例**：会话与消息计数在进程内 Map；多实例/Serverless 冷启动会丢会话；`Last-Event-ID` 只发“已重连”通知，不重放消息。
+3. **MCP 审计状态可能不准**：协议错误在 `handleMcpRequest` 内部被吞掉，外层通常记录 success；限流日志的 method 固定为 `unknown`。
+4. **MCP 文档与代码不一致**：`get_categories` vs `list_categories`；pageSize 50 vs 20；429 错误码 `-32002` vs 实际 `-32000`。
+5. **日志与业务写非同事务**：极端情况下日志可能缺失。
+6. **公开缓存不会自动感知外部写入**：手工 SQL/外部导入后需要手动失效或重新部署。
+7. **`lib/mcp/api-keys.ts` 的 `revokeApiKey` 用软删除**：重复撤销返回 404；已撤销 Key 不再出现在列表。
+8. **`next-env.d.ts` 与 `generated/prisma` 不入库**：全新 clone 必须先 `pnpm install` / `prisma generate` 才能通过类型检查。
+9. **测试依赖环境变量**：`tests/prisma.test.ts` 在缺少 `DATABASE_URL` 时会临时补一个本地测试 URL；其余测试大多为纯函数/SSR，不依赖真实数据库。
+10. **国际化硬编码**：Agent 工具标签、部分兜底文案、MCP 页面文案有中文硬编码。
+11. **页面跳转偶发不提交**：Next.js 16.2 内置的 React 偶尔漏掉一次唤醒，数据已到但页面不切换。规避手段有三处：后台每个路由段的 `loading.tsx`、`TopRouteProgress` 的定时更新、`navigateAfterAction()`。新增后台路由段时要同时加 `loading.tsx`；升级 Next.js 后可重新验证是否还需要。
+12. **`/api/agent` 依赖 Redis 限流**：登录用户按账号、匿名按 IP 计数；生产环境未配置 Upstash 时返回 503。
 
 ---
 

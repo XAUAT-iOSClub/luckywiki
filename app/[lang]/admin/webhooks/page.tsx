@@ -514,7 +514,7 @@ export default function WebhooksClientPage() {
           <div className="flex items-center justify-between gap-3 px-5 py-3">
             <span className="text-[13px] text-muted-foreground">签名算法</span>
             <span className="text-[13px]">
-              HMAC-SHA256（hex），签名串 = <code className="font-mono">timestamp + "." + 请求体</code>
+              HMAC-SHA256（hex），签名串 = <code className="font-mono">{'timestamp + "." + 请求体'}</code>
             </span>
           </div>
         </div>

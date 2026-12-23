@@ -173,7 +173,10 @@ export const getAdminDashboardData = cache(async () => {
   const publishedArticles = articles.filter(
     (article) => article.status === ArticleStatus.PUBLISHED,
   ).length;
-  const draftArticles = articles.length - publishedArticles;
+  const draftArticles = articles.filter(
+    (article) => article.status === ArticleStatus.DRAFT,
+  ).length;
+  const archivedArticles = articles.length - publishedArticles - draftArticles;
   const countsByCommentStatus = commentStats.reduce<Record<CommentStatus, number>>(
     (result, row) => {
       result[row.status] = row._count._all;
@@ -191,6 +194,7 @@ export const getAdminDashboardData = cache(async () => {
       articles: articles.length,
       publishedArticles,
       draftArticles,
+      archivedArticles,
       pendingComments: countsByCommentStatus[CommentStatus.PENDING],
       approvedComments: countsByCommentStatus[CommentStatus.APPROVED],
       rejectedComments: countsByCommentStatus[CommentStatus.REJECTED],
@@ -333,7 +337,7 @@ function buildFolderSummaries(
   );
 }
 
-function buildSectionSummaries(articles: ArticleTaxonomySource[]) {
+export function buildSectionSummaries(articles: ArticleTaxonomySource[]) {
   const sectionMap = new Map<string, AdminSectionSummary>();
 
   for (const article of articles) {
@@ -346,7 +350,7 @@ function buildSectionSummaries(articles: ArticleTaxonomySource[]) {
       existing.totalComments += article._count.comments;
       if (article.status === ArticleStatus.PUBLISHED) {
         existing.publishedArticles += 1;
-      } else {
+      } else if (article.status === ArticleStatus.DRAFT) {
         existing.draftArticles += 1;
       }
       if (article.updatedAt > existing.latestUpdatedAt) {
@@ -378,7 +382,7 @@ function buildSectionSummaries(articles: ArticleTaxonomySource[]) {
   );
 }
 
-function buildTagSummaries(articles: ArticleTaxonomySource[]) {
+export function buildTagSummaries(articles: ArticleTaxonomySource[]) {
   const tagMap = new Map<string, AdminTagSummary>();
 
   for (const article of articles) {
@@ -390,7 +394,7 @@ function buildTagSummaries(articles: ArticleTaxonomySource[]) {
         existing.totalComments += article._count.comments;
         if (article.status === ArticleStatus.PUBLISHED) {
           existing.publishedArticles += 1;
-        } else {
+        } else if (article.status === ArticleStatus.DRAFT) {
           existing.draftArticles += 1;
         }
         if (article.updatedAt > existing.latestUpdatedAt) {

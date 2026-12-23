@@ -259,9 +259,7 @@ test("markdown renderer aligns heading anchor hrefs with generated ids", async (
 });
 
 test("markdown mermaid normalizer converts multiline sequence notes into a Mermaid 11 compatible form", async () => {
-  const { normalizeMermaidChart } = await import(
-    "@/components/markdown-custom-components"
-  );
+  const { normalizeMermaidChart } = await import("@/lib/mermaid");
 
   const chart = `sequenceDiagram
     Alice ->> Bob: Hello Bob, how are you?
@@ -283,6 +281,42 @@ not fit on a row.
     /Note right of John: Bob thinks a long<br\/>long time, so long<br\/>that the text does<br\/>not fit on a row\./,
   );
 
-  mermaid.initialize({ startOnLoad: false, securityLevel: "loose" });
+  mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
   await assert.doesNotReject(() => mermaid.parse(normalized));
+});
+
+test("markdown renderer passes the code language on and keeps syntax nodes out of the DOM", async () => {
+  const { MarkdownRenderer } = await import("@/components/markdown-renderer");
+  const render = (includeSourceLines: boolean) =>
+    renderToStaticMarkup(
+      <I18nProvider dictionary={en} locale="en">
+        <MarkdownRenderer
+          includeSourceLines={includeSourceLines}
+          markdown={"text\n\n```c++\nint x;\n```\n\n> [!NOTE]\n> hi"}
+        />
+      </I18nProvider>,
+    );
+  const html = render(false);
+
+  assert.match(html, />c\+\+<\/span>/);
+  assert.doesNotMatch(html, /\[object Object\]/);
+  assert.doesNotMatch(html, /data-line=/);
+  assert.match(render(true), /data-line="1"/);
+});
+
+test("lightbox numbering ignores images in code samples", async () => {
+  const { MarkdownRenderer } = await import("@/components/markdown-renderer");
+  const element = MarkdownRenderer({
+    markdown: [
+      "```md\n![sample](https://x.test/sample.png)\n```",
+      "![一](https://x.test/图片.png)",
+      "![again](https://x.test/图片.png)",
+    ].join("\n\n"),
+  });
+  const { images } = element.props as { images: Array<{ index: number; alt?: string }> };
+
+  assert.deepEqual(
+    images.map(({ alt, index }) => [index, alt]),
+    [[0, "一"], [1, "again"]],
+  );
 });

@@ -296,6 +296,8 @@ export async function applyPathChange(params: {
   source: PathChangeSource;
   rewriteLinks?: boolean;
   primaryData?: PathChangeArticleData;
+  /** Reject the change when the primary article was saved after this version. */
+  expectedUpdatedAt?: Date;
 }): Promise<PathChangeResult> {
   const result = await prisma.$transaction(async (tx) => {
     const plan = await buildPathChangePlan(tx, params.target, params.nextPathInput);
@@ -315,7 +317,12 @@ export async function applyPathChange(params: {
           : { path: move.newPath };
 
       const updated = await tx.article.update({
-        where: { id: move.id },
+        where: {
+          id: move.id,
+          ...(isPrimary && params.expectedUpdatedAt
+            ? { updatedAt: params.expectedUpdatedAt }
+            : {}),
+        },
         data,
         select: {
           id: true,
@@ -325,6 +332,15 @@ export async function applyPathChange(params: {
           markdown: true,
           updatedAt: true,
         },
+      }).catch((error: unknown) => {
+        if (
+          isPrimary &&
+          params.expectedUpdatedAt &&
+          (error as { code?: string })?.code === "P2025"
+        ) {
+          throw new StaleArticleEdit(plan.sourcePath, plan.nextPath);
+        }
+        throw error;
       });
 
       updatedRows.push(updated);
@@ -426,6 +442,14 @@ export async function applyPathChange(params: {
     };
   }).catch((error: unknown) => {
     // Catch outside the transaction: returning inside it would commit a partial move.
+    if (error instanceof StaleArticleEdit) {
+      return {
+        status: "stale" as const,
+        currentPath: error.currentPath,
+        nextPath: error.nextPath,
+        conflictPath: null,
+      };
+    }
     if (error instanceof LinkRewriteConflict) {
       return {
         status: "concurrent-edit" as const,
@@ -480,14 +504,10 @@ export async function publishPathChangeSideEffects(
 
     seen.add(target.id);
 
-    try {
-      await enqueueArticleEmbeddingSync({
-        articleId: target.id,
-        updatedAt: target.updatedAt.toISOString(),
-      });
-    } catch (error) {
-      console.error("[path-change] failed to enqueue embedding sync", error);
-    }
+    await enqueueArticleEmbeddingSync({
+      articleId: target.id,
+      updatedAt: target.updatedAt,
+    });
   }
 
   const primary =
@@ -704,5 +724,11 @@ function toArticleUpdateData(data: PathChangeArticleData) {
 class LinkRewriteConflict extends Error {
   constructor(readonly path: string, readonly currentPath: string) {
     super(`Article changed while rewriting links: ${path}`);
+  }
+}
+
+class StaleArticleEdit extends Error {
+  constructor(readonly currentPath: string, readonly nextPath: string) {
+    super(`Article changed since it was opened: ${currentPath}`);
   }
 }

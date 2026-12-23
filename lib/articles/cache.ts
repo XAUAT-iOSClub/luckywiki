@@ -4,6 +4,7 @@ import {
   articleCommentsCacheTag,
   ARTICLES_CACHE_TAG,
 } from "@/lib/cache-tags";
+import { clearWikiPathResolutionCache } from "@/lib/articles/redirect-decision";
 import { locales } from "@/lib/i18n/config";
 import { revalidateLocalizedPath } from "@/lib/i18n/revalidate";
 import { buildWikiHref } from "@/lib/wiki/path";
@@ -13,6 +14,9 @@ import { buildWikiHref } from "@/lib/wiki/path";
  * Route Handler 不能用 updateTag（仅限 Server Action），这里统一用 revalidateTag。
  */
 export function invalidateArticleCache(path: string, articleId: string) {
+  // The proxy may have cached "no redirect" for this path; an archived page has
+  // to answer 410 and a reused path must render right away.
+  clearWikiPathResolutionCache();
   revalidateTag(ARTICLES_CACHE_TAG, { expire: 0 });
   revalidateTag(articleCacheTag(path), { expire: 0 });
   revalidateTag(articleCommentsCacheTag(articleId), { expire: 0 });

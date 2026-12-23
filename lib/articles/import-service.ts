@@ -204,17 +204,10 @@ export async function applyArticleImport(options: {
         return article;
       });
 
-      try {
-        await enqueueArticleEmbeddingSync({
-          articleId: saved.id,
-          updatedAt: saved.updatedAt.toISOString(),
-        });
-      } catch (queueError) {
-        console.error(
-          "[articles] failed to enqueue embedding sync after import",
-          queueError,
-        );
-      }
+      await enqueueArticleEmbeddingSync({
+        articleId: saved.id,
+        updatedAt: saved.updatedAt,
+      });
 
       if (existing) {
         result.updated += 1;

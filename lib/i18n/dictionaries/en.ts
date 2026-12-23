@@ -111,6 +111,7 @@ export const en = {
     duplicatePath: "That path is already used by another article.",
     somethingWentWrong: "Something went wrong. Please try again.",
     articleNotFound: "Article not found.",
+    articleConflict: "Someone else updated this article while you were editing, so nothing was saved. Your changes are still in the editor.",
     revisionNotFound: "That revision could not be found.",
     articleSaved: "Saved article changes.",
     commentEmpty: "Comment cannot be empty.",
@@ -120,6 +121,12 @@ export const en = {
   notFound: {
     title: "This wiki page does not exist yet.",
     description: "The path may be unpublished, mistyped, or still waiting for its first article.",
+  },
+  errorPage: {
+    title: "This page failed to load",
+    description: "Something went wrong on our side. Try again, and contact an administrator if it keeps happening.",
+    retry: "Try again",
+    reference: "Error reference",
   },
   search: {
     title: "Search",
@@ -238,6 +245,7 @@ export const en = {
     noMatchWithSuggestions: "I could not find enough information in the current wiki to answer directly, but the related articles below may be close to what you need.",
     errors: {
       generic: "The Agent is temporarily unavailable. Please try again later.",
+      rateLimited: "Too many questions in a short time. Please try again shortly.",
     },
   },
   auth: {
@@ -388,7 +396,7 @@ export const en = {
       drafts: "Drafts",
       published: "Published",
       tags: "Tags",
-      articlesDetail: "{published} published · {drafts} drafts",
+      articlesDetail: "{published} published · {drafts} drafts · {archived} archived",
       moderationDetail: "{approved} approved · {rejected} rejected",
       structureDetail: "{tags} tags in active use",
       contributorsDetail: "{verified} verified · {authors} authors · {admins} admins",
@@ -615,6 +623,12 @@ export const en = {
       emptyLine: "(empty line)",
     },
     articleEditor: {
+      conflictOverwrite: "Overwrite anyway",
+      conflictHint: "The replaced version stays in the revision history and can be restored.",
+      conflictReview: "View history",
+      draftFound: "Found an unsaved local draft from {time}.",
+      draftRestore: "Restore draft",
+      draftDiscard: "Discard",
       titlePlaceholder: "How to structure your knowledge base",
       pathPlaceholder: "guides/next-16/setup",
       descriptionPlaceholder: "Short summary shown in listings and search results.",

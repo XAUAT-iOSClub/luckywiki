@@ -37,3 +37,7 @@ export type StreamAgentAnswerInput = {
   onToolCall?: (event: AgentToolCallEvent) => void;
   signal?: AbortSignal;
 };
+
+/** Request limits shared by the chat client and `/api/agent`. */
+export const AGENT_MAX_MESSAGES = 12;
+export const AGENT_MAX_MESSAGE_CHARS = 4_000;

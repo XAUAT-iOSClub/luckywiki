@@ -8,15 +8,12 @@ import {
   getGitHubProviderConfig,
   getOidcProviderConfig,
 } from "@/lib/auth/provider-config";
+import { resolveAuthSecret } from "@/lib/auth/secret";
 
 const authBaseUrl =
   process.env.BETTER_AUTH_URL ??
   process.env.NEXT_PUBLIC_APP_URL ??
   "http://localhost:3000";
-
-const authSecret =
-  process.env.BETTER_AUTH_SECRET ??
-  "luckywiki-dev-secret-change-me-please-update";
 
 const userAdditionalFields = {
   role: {
@@ -35,11 +32,11 @@ export const auth = betterAuth({
     provider: "postgresql",
   }),
   baseURL: authBaseUrl,
-  secret: authSecret,
-  trustedOrigins: [
-    authBaseUrl,
-    "http://localhost:3000",
-  ],
+  secret: resolveAuthSecret(),
+  trustedOrigins:
+    process.env.NODE_ENV === "production"
+      ? [authBaseUrl]
+      : [authBaseUrl, "http://localhost:3000"],
   user: {
     additionalFields: userAdditionalFields,
   },

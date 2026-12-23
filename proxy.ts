@@ -1,4 +1,4 @@
-import type { NextRequest } from "next/server";
+import type { NextFetchEvent, NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { getSessionCookie } from "better-auth/cookies";
 import {
@@ -15,7 +15,7 @@ import {
 } from "@/lib/wiki/path";
 import { WIKI_PATHNAME_HEADER } from "@/lib/wiki/request-headers";
 
-export async function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest, event?: NextFetchEvent) {
   const pathname = request.nextUrl.pathname;
   const pathnameLocale = getPathnameLocale(pathname);
 
@@ -59,7 +59,9 @@ export async function proxy(request: NextRequest) {
     const articlePath = getWikiArticlePathFromPathname(normalizedPathname);
 
     if (articlePath) {
-      const resolution = await resolveWikiPath(articlePath);
+      const resolution = await resolveWikiPath(articlePath, {
+        waitUntil: event ? (promise) => event.waitUntil(promise) : undefined,
+      });
 
       if (resolution.type === "redirect") {
         const redirectUrl = request.nextUrl.clone();

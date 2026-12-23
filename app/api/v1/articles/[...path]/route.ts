@@ -42,6 +42,36 @@ function joinCatchAllPath(segments: string[]): string {
   return segments.join("/").replace(/^\/+|\/+$/g, "");
 }
 
+/**
+ * Candidate paths for a request, canonical form first. The raw form keeps
+ * articles reachable that were stored before new paths were canonicalized, so
+ * they can still be renamed or archived through the API.
+ */
+function getLookupPaths(segments: string[]): string[] {
+  const rawPath = joinCatchAllPath(segments);
+
+  try {
+    return Array.from(new Set([canonicalizePath(rawPath), rawPath])).filter(Boolean);
+  } catch {
+    return rawPath ? [rawPath] : [];
+  }
+}
+
+async function findArticleForWrite(segments: string[]) {
+  for (const path of getLookupPaths(segments)) {
+    const article = await prisma.article.findUnique({
+      where: { path },
+      select: { id: true, path: true, title: true, status: true },
+    });
+
+    if (article) {
+      return article;
+    }
+  }
+
+  return null;
+}
+
 function encodeArticlePath(path: string) {
   return path
     .split("/")
@@ -92,7 +122,8 @@ export async function GET(
     }
 
     const { path: segments } = await params;
-    const articlePath = joinCatchAllPath(segments);
+    const lookupPaths = getLookupPaths(segments);
+    const articlePath = lookupPaths[0];
 
     if (!articlePath) {
       return notFound();
@@ -100,7 +131,7 @@ export async function GET(
 
     const article = await prisma.article.findFirst({
       where: {
-        path: articlePath,
+        path: { in: lookupPaths },
         status: ArticleStatus.PUBLISHED,
       },
       select: {
@@ -166,13 +197,7 @@ export async function PUT(
     }
 
     const { path: segments } = await params;
-    const articlePath = joinCatchAllPath(segments);
-    if (!articlePath) return notFound();
-
-    const article = await prisma.article.findFirst({
-      where: { path: articlePath },
-      select: { id: true, path: true, status: true },
-    });
+    const article = await findArticleForWrite(segments);
     if (!article) return notFound();
 
     const body = await request.json().catch(() => ({}));
@@ -282,15 +307,10 @@ export async function PUT(
       };
     });
 
-    try {
-      await enqueueArticleEmbeddingSync({
-        articleId: result.id,
-        updatedAt: result.updatedAt.toISOString(),
-      });
-    } catch (error) {
-      // 入队失败不能影响已经成功的写入
-      console.warn("[api/v1/articles/:path PUT] embedding enqueue failed", error);
-    }
+    await enqueueArticleEmbeddingSync({
+      articleId: result.id,
+      updatedAt: result.updatedAt,
+    });
 
     dispatchWebhookEventAfterResponse(
       WEBHOOK_EVENTS.ARTICLE_UPDATED,
@@ -330,23 +350,18 @@ export async function DELETE(
     }
 
     const { path: segments } = await params;
-    const articlePath = joinCatchAllPath(segments);
-    if (!articlePath) return notFound();
-
-    const article = await prisma.article.findFirst({
-      where: { path: articlePath },
-      select: { id: true, path: true, title: true, status: true },
-    });
+    const article = await findArticleForWrite(segments);
     if (!article) return notFound();
 
     if (article.status === ArticleStatus.ARCHIVED) {
       return NextResponse.json({ ok: true, archived: true });
     }
 
-    await prisma.$transaction(async (tx) => {
-      await tx.article.update({
+    const archivedAt = await prisma.$transaction(async (tx) => {
+      const { updatedAt } = await tx.article.update({
         where: { id: article.id },
         data: { status: ArticleStatus.ARCHIVED },
+        select: { updatedAt: true },
       });
 
       await tx.log.create({
@@ -362,6 +377,8 @@ export async function DELETE(
           userId: identity.userId,
         },
       });
+
+      return updatedAt;
     });
 
     dispatchWebhookEventAfterResponse(
@@ -375,15 +392,11 @@ export async function DELETE(
       { id: identity.userId, name: identity.userName, email: identity.userEmail },
     );
 
-    try {
-      await enqueueArticleEmbeddingSync({
-        articleId: article.id,
-        updatedAt: new Date().toISOString(),
-      });
-    } catch (error) {
-      // 归档已成功，索引同步失败只记录，不影响接口结果
-      console.warn("[api/v1/articles/:path DELETE] embedding enqueue failed", error);
-    }
+    // 时间戳必须取自数据库行，否则消费端会把消息当作过期丢弃
+    await enqueueArticleEmbeddingSync({
+      articleId: article.id,
+      updatedAt: archivedAt,
+    });
 
     // 归档后文章会从公开列表和详情消失，必须立即让缓存失效
     invalidateArticleCache(article.path, article.id);

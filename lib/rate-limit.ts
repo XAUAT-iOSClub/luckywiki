@@ -32,6 +32,40 @@ export async function checkDistributedRateLimit(
   };
 }
 
+let warnedAboutMissingConfiguration = false;
+
+/**
+ * Same as `checkDistributedRateLimit`, but local development keeps working
+ * without Redis. Production still throws so an unlimited endpoint can never be
+ * deployed by accident.
+ */
+export async function checkRateLimitOrAllowInDevelopment(
+  namespace: string,
+  identity: string,
+  limit: number,
+  windowMs: number,
+): Promise<RateLimitResult> {
+  try {
+    return await checkDistributedRateLimit(namespace, identity, limit, windowMs);
+  } catch (error) {
+    if (
+      !(error instanceof RateLimitConfigurationError) ||
+      process.env.NODE_ENV === "production"
+    ) {
+      throw error;
+    }
+
+    if (!warnedAboutMissingConfiguration) {
+      warnedAboutMissingConfiguration = true;
+      console.warn(
+        "[rate-limit] Redis is not configured; requests are not limited in development.",
+      );
+    }
+
+    return { allowed: true, remaining: limit, resetAt: Date.now() + windowMs };
+  }
+}
+
 export function getClientIp(headers: Headers): string {
   const forwarded = headers.get("x-vercel-forwarded-for") ?? headers.get("x-forwarded-for");
   if (forwarded) return forwarded.split(",")[0].trim();

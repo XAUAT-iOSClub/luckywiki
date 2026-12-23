@@ -26,7 +26,7 @@ export function getOgImageUrl(title: string, lang: string) {
   return `/og?title=${encoded}&lang=${lang}`;
 }
 
-function buildAlternates(path: string, lang: string) {
+function buildAlternates(path: string) {
   const siteUrl = getSiteUrl();
 
   const canonical = path.startsWith("http")
@@ -52,7 +52,6 @@ export async function buildArticleMetadata(
   article: ArticleMetadataInput,
   lang: string,
 ): Promise<Metadata> {
-  const siteUrl = getSiteUrl();
   const siteSettings = await getSiteSettings();
   const siteName = siteSettings.siteName;
   const description = resolveArticleDescription(
@@ -61,7 +60,7 @@ export async function buildArticleMetadata(
   );
   const ogImage = getOgImageUrl(article.title, lang);
   const articlePath = buildWikiHref(article.path, lang as Locale);
-  const { canonical, languages } = buildAlternates(articlePath, lang);
+  const { canonical, languages } = buildAlternates(articlePath);
 
   return {
     title: article.title,
@@ -102,7 +101,7 @@ export async function buildPageMetadata(
   const siteSettings = await getSiteSettings();
   const siteName = siteSettings.siteName;
   const ogImage = getOgImageUrl(title, lang);
-  const { canonical, languages } = buildAlternates(path, lang);
+  const { canonical, languages } = buildAlternates(path);
 
   return {
     title,

@@ -3,7 +3,10 @@ import { prisma } from "@/lib/prisma";
 
 const KEY_PREFIX = "lkw_"; // luckywiki mcp key prefix
 const KEY_LENGTH = 32; // 随机部分字节数
-const DEFAULT_RATE_LIMIT = 200; // 默认每日 200 次
+export const DEFAULT_RATE_LIMIT = 200; // 默认每小时 200 次
+export const MAX_RATE_LIMIT = 100_000;
+/** 每个用户的有效 Key 上限：限流按 Key 计数，不限数量等于没有限流 */
+export const MAX_ACTIVE_KEYS_PER_USER = 10;
 
 export type ApiKeyInfo = {
   id: string;
@@ -59,6 +62,58 @@ export function timingSafeEqual(a: string, b: string): boolean {
   }
 }
 
+export type ApiKeyInputResult =
+  | { ok: true; name: string; rateLimit: number | null }
+  | { ok: false; status: 400 | 403; error: string };
+
+/**
+ * 校验创建 Key 的请求体。
+ * rateLimit 省略时用默认值；null 表示不限流，只有 ROOT 可以创建。
+ */
+export function parseApiKeyInput(
+  body: unknown,
+  options: { allowUnlimited: boolean },
+): ApiKeyInputResult {
+  const { name, rateLimit } = (body ?? {}) as Record<string, unknown>;
+
+  if (typeof name !== "string" || name.trim().length === 0) {
+    return { ok: false, status: 400, error: "Name is required" };
+  }
+
+  if (name.length > 100) {
+    return { ok: false, status: 400, error: "Name too long" };
+  }
+
+  if (rateLimit === undefined) {
+    return { ok: true, name: name.trim(), rateLimit: DEFAULT_RATE_LIMIT };
+  }
+
+  if (rateLimit === null) {
+    return options.allowUnlimited
+      ? { ok: true, name: name.trim(), rateLimit: null }
+      : {
+          ok: false,
+          status: 403,
+          error: "Only root admins can create keys without a rate limit",
+        };
+  }
+
+  if (
+    typeof rateLimit !== "number" ||
+    !Number.isInteger(rateLimit) ||
+    rateLimit < 1 ||
+    rateLimit > MAX_RATE_LIMIT
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      error: `rateLimit must be an integer between 1 and ${MAX_RATE_LIMIT}`,
+    };
+  }
+
+  return { ok: true, name: name.trim(), rateLimit };
+}
+
 /**
  * 创建新的 API Key
  * @returns 明文 key（只返回一次）
@@ -66,7 +121,7 @@ export function timingSafeEqual(a: string, b: string): boolean {
 export async function createApiKey(
   userId: string,
   name: string,
-  rateLimit?: number | null,
+  rateLimit: number | null = DEFAULT_RATE_LIMIT,
 ): Promise<{ id: string; key: string; prefix: string }> {
   const { key, prefix, hash } = generateApiKey();
 
@@ -76,7 +131,7 @@ export async function createApiKey(
       keyHash: hash,
       prefix,
       userId,
-      rateLimit: rateLimit ?? DEFAULT_RATE_LIMIT,
+      rateLimit,
     },
     select: { id: true, prefix: true },
   });
@@ -135,6 +190,10 @@ export async function listUserApiKeys(userId: string): Promise<ApiKeyInfo[]> {
   }));
 }
 
+export async function countActiveApiKeys(userId: string): Promise<number> {
+  return prisma.mcpApiKey.count({ where: { userId, revokedAt: null } });
+}
+
 /**
  * 撤销 API Key（软删除）
  */
@@ -149,7 +208,7 @@ export async function revokeApiKey(userId: string, keyId: string): Promise<boole
 /**
  * 更新 API Key 调用统计（每次调用后调用）
  */
-export async function incrementKeyUsage(keyId: string, success: boolean): Promise<void> {
+export async function incrementKeyUsage(keyId: string): Promise<void> {
   await prisma.mcpApiKey.update({
     where: { id: keyId },
     data: {

@@ -3,6 +3,9 @@
 import * as React from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 
+const NUDGE_INTERVAL_MS = 250;
+const MAX_NUDGES = 60;
+
 function isModifiedEvent(event: MouseEvent) {
   return event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
 }
@@ -51,6 +54,7 @@ export function TopRouteProgress() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const [visible, setVisible] = React.useState(false);
+  const [nudges, setNudges] = React.useState(0);
   const completeTimeoutRef = React.useRef<number | null>(null);
 
   const clearCompleteTimeout = React.useCallback(() => {
@@ -62,6 +66,7 @@ export function TopRouteProgress() {
 
   const start = React.useCallback(() => {
     clearCompleteTimeout();
+    setNudges(0);
     setVisible(true);
   }, [clearCompleteTimeout]);
 
@@ -72,6 +77,20 @@ export function TopRouteProgress() {
       completeTimeoutRef.current = null;
     }, 220);
   }, [clearCompleteTimeout]);
+
+  // The React build bundled with Next.js 16.2 sometimes misses the wake-up for a
+  // navigation whose data has arrived, and the old page then stays forever. Any
+  // state update makes React try again, so keep making one while the bar shows.
+  // Test by switching between the article status filters before removing this.
+  React.useEffect(() => {
+    if (!visible || nudges >= MAX_NUDGES) return;
+
+    const timer = window.setTimeout(
+      () => setNudges((count) => count + 1),
+      NUDGE_INTERVAL_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [nudges, visible]);
 
   React.useEffect(() => {
     finish();

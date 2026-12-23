@@ -15,6 +15,10 @@
     {
       "path": "/api/cron/media-cleanup",
       "schedule": "0 3 * * *"
+    },
+    {
+      "path": "/api/cron/log-cleanup",
+      "schedule": "30 3 * * *"
     }
   ]
 }

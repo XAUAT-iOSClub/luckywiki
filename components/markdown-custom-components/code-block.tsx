@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, Copy, ChevronDown, ChevronUp } from "lucide-react";
-import { useState, useRef, useEffect, type ReactElement, type ReactNode } from "react";
+import { useState, useRef, useEffect, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 
@@ -10,23 +10,19 @@ const COLLAPSED_HEIGHT = 320;
 export function CodeBlock({
   children,
   className,
+  language,
   ...props
 }: {
   children?: ReactNode;
   className?: string;
+  /** Resolved by the renderer: server children cannot be inspected here. */
+  language?: string;
 }) {
   const [copied, setCopied] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
   const [isCollapsible, setIsCollapsible] = useState(false);
   const preRef = useRef<HTMLPreElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  
-  // Extract language from children's className if available
-  const codeElement = (Array.isArray(children) ? children[0] : children) as
-    | ReactElement<{ className?: string }>
-    | undefined;
-  const codeClassName = codeElement?.props?.className || "";
-  const language = codeClassName.match(/language-(\w+)/)?.[1] || "";
 
   useEffect(() => {
     if (preRef.current) {

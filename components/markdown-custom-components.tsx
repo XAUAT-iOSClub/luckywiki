@@ -1,13 +1,14 @@
 "use client";
 
+/* eslint-disable @next/next/no-img-element -- article images come from arbitrary
+   hosts with unknown dimensions, which next/image cannot optimize. */
+
 import {
   createContext,
   useCallback,
   type ComponentProps,
   useEffect,
-  useId,
   useContext,
-  useRef,
   useState,
   lazy,
   Suspense,
@@ -30,70 +31,19 @@ import {
   TabsTrigger as ShadcnTabsTrigger,
 } from "@/components/ui/tabs";
 import { useT } from "@/lib/i18n/provider";
-import mermaid from "mermaid";
-
-const SEQUENCE_DIAGRAM_RE = /^\s*sequenceDiagram\b/i;
-const SEQUENCE_NOTE_START_RE =
-  /^(\s*Note\s+(?:left|right)\s+of\s+.+?:\s*)(.*)$/i;
-const SEQUENCE_CONTROL_LINE_RE =
-  /^\s*(?:Note\b|participant\b|actor\b|activate\b|deactivate\b|destroy\b|create\b|autonumber\b|title\b|loop\b|alt\b|opt\b|par\b|and\b|else\b|break\b|critical\b|option\b|rect\b|box\b|end\b|%%)/i;
-const SEQUENCE_ARROW_RE =
-  /(?:<<->>|<->>|-->>|->>|-->|->|<<-->>|<<--|<<-|--x|-x|x--|x-)/;
-
-function looksLikeSequenceStatement(line: string) {
-  const trimmed = line.trimStart();
-
-  if (!trimmed) {
-    return false;
-  }
-
-  return (
-    SEQUENCE_CONTROL_LINE_RE.test(trimmed) || SEQUENCE_ARROW_RE.test(trimmed)
-  );
-}
-
-export function normalizeMermaidChart(chart: string) {
-  if (!SEQUENCE_DIAGRAM_RE.test(chart)) {
-    return chart;
-  }
-
-  const lines = chart.split("\n");
-  const normalized: string[] = [];
-
-  for (let index = 0; index < lines.length; index += 1) {
-    const currentLine = lines[index] ?? "";
-    const noteMatch = currentLine.match(SEQUENCE_NOTE_START_RE);
-
-    if (!noteMatch) {
-      normalized.push(currentLine);
-      continue;
-    }
-
-    const prefix = noteMatch[1] ?? "";
-    const fragments = [noteMatch[2] ?? ""];
-    let cursor = index + 1;
-
-    while (cursor < lines.length) {
-      const nextLine = lines[cursor] ?? "";
-
-      if (!nextLine.trim()) {
-        break;
-      }
-
-      if (looksLikeSequenceStatement(nextLine)) {
-        break;
-      }
-
-      fragments.push(nextLine.trim());
-      cursor += 1;
-    }
-
-    normalized.push(`${prefix}${fragments.join("<br/>")}`);
-    index = cursor - 1;
-  }
-
-  return normalized.join("\n");
-}
+import {
+  AlertCircle,
+  AlertTriangle,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  Info,
+  Lightbulb,
+  MinusIcon,
+  PlusIcon,
+  ShieldAlert,
+  XIcon,
+} from "lucide-react";
+import plantumlEncoder from "plantuml-encoder";
 
 const Icon = lazy(() =>
   import("./markdown-custom-components/icon").then((m) => ({
@@ -156,7 +106,7 @@ type MarkdownImageProps = Omit<
   "children"
 >;
 
-type MarkdownGalleryImage = {
+export type MarkdownGalleryImage = {
   alt?: string;
   index: number;
   src: string;
@@ -229,7 +179,7 @@ function copyToClipboard(value: string) {
   void navigator.clipboard.writeText(value);
 }
 
-function MarkdownBadge({
+export function MarkdownBadge({
   children,
   className,
   shape,
@@ -251,7 +201,7 @@ function MarkdownBadge({
   );
 }
 
-function MarkdownTip({
+export function MarkdownTip({
   children,
   className,
   copy,
@@ -515,7 +465,7 @@ export function MarkdownImage({
   );
 }
 
-function MarkdownTabs({
+export function MarkdownTabs({
   children,
   className,
   ...props
@@ -527,7 +477,7 @@ function MarkdownTabs({
   );
 }
 
-function MarkdownTabsList({
+export function MarkdownTabsList({
   children,
   className,
   ...props
@@ -539,7 +489,7 @@ function MarkdownTabsList({
   );
 }
 
-function MarkdownTabsTrigger({
+export function MarkdownTabsTrigger({
   children,
   className,
   ...props
@@ -551,7 +501,7 @@ function MarkdownTabsTrigger({
   );
 }
 
-function MarkdownTabsContent({
+export function MarkdownTabsContent({
   children,
   className,
   ...props
@@ -563,7 +513,7 @@ function MarkdownTabsContent({
   );
 }
 
-function MarkdownComponentBlock({
+export function MarkdownComponentBlock({
   children,
   className,
   "data-language": language,
@@ -630,7 +580,7 @@ function MarkdownComponentBlock({
   );
 }
 
-function MarkdownComponentInline({
+export function MarkdownComponentInline({
   children,
   className,
   "data-mdx-name": name,
@@ -668,48 +618,7 @@ function MarkdownComponentInline({
   );
 }
 
-import { useTheme } from "next-themes";
-
-function MarkdownMermaid({ chart }: { chart?: string }) {
-  const [svg, setSvg] = useState("");
-  const generatedId = useId();
-  const id = useRef(`mermaid-${generatedId.replace(/:/g, "")}`);
-  const { resolvedTheme } = useTheme();
-
-  useEffect(() => {
-    if (!chart) return;
-
-    const normalizedChart = normalizeMermaidChart(chart);
-
-    mermaid.initialize({
-      startOnLoad: false,
-      theme: resolvedTheme === "dark" ? "dark" : "default",
-      securityLevel: "loose",
-    });
-
-    mermaid
-      .render(id.current, normalizedChart)
-      .then((result) => {
-        setSvg(result.svg);
-      })
-      .catch((err) => {
-        console.error("Mermaid render error:", err);
-      });
-  }, [chart, resolvedTheme]);
-
-  if (!chart) return null;
-
-  return (
-    <div
-      className="mt-6 flex justify-center overflow-x-auto rounded-lg border border-border/70 bg-muted/20 p-4"
-      dangerouslySetInnerHTML={{ __html: svg }}
-    />
-  );
-}
-
-import plantumlEncoder from "plantuml-encoder";
-
-function MarkdownPlantUML({ code }: { code?: string }) {
+export function MarkdownPlantUML({ code }: { code?: string }) {
   if (!code) return null;
 
   const encoded = plantumlEncoder.encode(code);
@@ -726,19 +635,6 @@ function MarkdownPlantUML({ code }: { code?: string }) {
     </div>
   );
 }
-
-import {
-  AlertCircle,
-  AlertTriangle,
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  Info,
-  Lightbulb,
-  MinusIcon,
-  PlusIcon,
-  ShieldAlert,
-  XIcon,
-} from "lucide-react";
 
 type MarkdownAlertProps = HTMLAttributes<HTMLElement> & {
   children?: ReactNode;
@@ -783,7 +679,7 @@ const ALERT_CONFIG = {
   },
 };
 
-function MarkdownAlert({ children, className, type = "NOTE", ...props }: MarkdownAlertProps) {
+export function MarkdownAlert({ children, className, type = "NOTE", ...props }: MarkdownAlertProps) {
   const config = ALERT_CONFIG[type] || ALERT_CONFIG.NOTE;
   const Icon = config.icon;
 
@@ -809,7 +705,7 @@ function MarkdownAlert({ children, className, type = "NOTE", ...props }: Markdow
   );
 }
 
-function MarkdownInfographic({ syntax }: { syntax?: string }) {
+export function MarkdownInfographic({ syntax }: { syntax?: string }) {
   return (
     <Suspense
       fallback={
@@ -822,18 +718,3 @@ function MarkdownInfographic({ syntax }: { syntax?: string }) {
     </Suspense>
   );
 }
-
-export const markdownComponentRenderers = {
-  "mdx-badge": MarkdownBadge,
-  "mdx-component-block": MarkdownComponentBlock,
-  "mdx-component-inline": MarkdownComponentInline,
-  "mdx-tabs": MarkdownTabs,
-  "mdx-tabs-content": MarkdownTabsContent,
-  "mdx-tabs-list": MarkdownTabsList,
-  "mdx-tabs-trigger": MarkdownTabsTrigger,
-  "mdx-tip": MarkdownTip,
-  "mdx-mermaid": MarkdownMermaid,
-  "mdx-plantuml": MarkdownPlantUML,
-  "mdx-infographic": MarkdownInfographic,
-  "mdx-alert": MarkdownAlert,
-};

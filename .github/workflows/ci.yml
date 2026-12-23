@@ -18,5 +18,65 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+
+  e2e:
+    runs-on: ubuntu-latest
+    services:
+      database:
+        image: paradedb/paradedb:latest
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: luckywiki_pr10
+        ports:
+          - 55410:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+      # Speaks the Upstash REST protocol on top of the Redis container.
+      upstash:
+        image: hiett/serverless-redis-http:latest
+        env:
+          SRH_MODE: env
+          SRH_TOKEN: ci-token
+          SRH_CONNECTION_STRING: redis://redis:6379
+        ports:
+          - 8079:80
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:55410/luckywiki_pr10
+      BETTER_AUTH_URL: http://localhost:3000
+      UPSTASH_REDIS_REST_URL: http://127.0.0.1:8080
+      UPSTASH_REDIS_REST_TOKEN: ci-token
+      CRON_SECRET: ci-cron-secret
+      AGENT_RATE_LIMIT_PER_MINUTE: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm prisma migrate deploy
+      - run: pnpm build
+      - name: Path change concurrency
+        run: pnpm exec tsx --test tests/path-change-concurrency.test.ts
+        env:
+          PR10_TEST_DATABASE_URL: ${{ env.DATABASE_URL }}
+      - name: End-to-end
+        run: |
+          export BETTER_AUTH_SECRET="$(openssl rand -hex 32)"
+          node tests/e2e/upstash-proxy.mjs &
+          pnpm start > server.log 2>&1 &
+          timeout 60 sh -c 'until curl -fsS -o /dev/null http://localhost:3000/robots.txt; do sleep 1; done'
+          pnpm test:e2e || { cat server.log; exit 1; }
+        env:
+          E2E_BASE_URL: http://localhost:3000
+          E2E_DATABASE_URL: ${{ env.DATABASE_URL }}
+          E2E_CRON_SECRET: ${{ env.CRON_SECRET }}
+          E2E_AGENT_LIMIT: ${{ env.AGENT_RATE_LIMIT_PER_MINUTE }}

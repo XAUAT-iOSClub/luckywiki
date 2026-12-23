@@ -1,6 +1,5 @@
-"use client";
-
-import type { ElementType } from "react";
+import type { ComponentProps, ComponentType } from "react";
+import type { Element, ElementContent, Root, Text } from "hast";
 import {
   createCodeFenceComponentPlugin,
   createCustomSyntaxRemarkPlugin,
@@ -17,11 +16,23 @@ import rehypeHighlight from "rehype-highlight";
 import rehypeSlug from "rehype-slug";
 import rehypeAutolinkHeadings from "rehype-autolink-headings";
 import {
+  MarkdownAlert,
+  MarkdownBadge,
+  MarkdownComponentBlock,
+  MarkdownComponentInline,
   MarkdownImage,
   MarkdownImageGalleryProvider,
-  markdownComponentRenderers,
+  MarkdownInfographic,
+  MarkdownPlantUML,
+  MarkdownTabs,
+  MarkdownTabsContent,
+  MarkdownTabsList,
+  MarkdownTabsTrigger,
+  MarkdownTip,
+  type MarkdownGalleryImage,
 } from "@/components/markdown-custom-components";
 import { CodeBlock } from "@/components/markdown-custom-components/code-block";
+import { MarkdownMermaid } from "@/components/markdown-custom-components/mermaid";
 import { rehypeMdxJsxElements } from "@/lib/markdown-mdx-elements";
 import { cn } from "@/lib/utils";
 import { visit } from "unist-util-visit";
@@ -31,10 +42,9 @@ const remarkRehypeOptions = {
 };
 
 function rehypeAddSourceLine() {
-  return (tree: any) => {
-    visit(tree, "element", (node: any) => {
+  return (tree: Root) => {
+    visit(tree, "element", (node) => {
       if (node.position?.start?.line) {
-        node.properties = node.properties || {};
         node.properties["data-line"] = node.position.start.line;
       }
     });
@@ -159,6 +169,12 @@ function parseTabsLabelsFromYaml(yamlSource: string) {
   return labels;
 }
 
+type MdxJsxNode = {
+  type: string;
+  name?: string;
+  children?: unknown[];
+};
+
 function remarkFixTabsLabels(markdown: string) {
   const tabLabelBlocks = extractTabsLabelBlocks(markdown);
 
@@ -169,7 +185,7 @@ function remarkFixTabsLabels(markdown: string) {
 
     let blockIndex = 0;
 
-    visit(tree as Parameters<typeof visit>[0], "mdxJsxFlowElement", (node: any) => {
+    visit(tree as Parameters<typeof visit>[0], "mdxJsxFlowElement", (node: MdxJsxNode) => {
       if (node?.name !== "Tabs") {
         return;
       }
@@ -183,7 +199,7 @@ function remarkFixTabsLabels(markdown: string) {
 
       let triggerIndex = 0;
 
-      const walk = (current: any) => {
+      const walk = (current: MdxJsxNode) => {
         if (!current || triggerIndex >= labels.length) {
           return;
         }
@@ -201,7 +217,7 @@ function remarkFixTabsLabels(markdown: string) {
         }
 
         if (Array.isArray(current.children)) {
-          current.children.forEach(walk);
+          (current.children as MdxJsxNode[]).forEach(walk);
         }
       };
 
@@ -222,89 +238,58 @@ function remarkSafeCustomSyntax() {
   };
 }
 
-function rehypeExtractMermaid() {
-  return (tree: import("hast").Root) => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    visit(tree, "element", (node: any) => {
-      if (node.tagName === "pre" && node.children?.[0]?.tagName === "code") {
-        const codeNode = node.children[0];
-        const className = codeNode.properties?.className || [];
-        if (
-          Array.isArray(className) &&
-          className.includes("language-mermaid")
-        ) {
-          // Replace the whole 'pre' node with 'mdx-mermaid'
-          node.tagName = "mdx-mermaid";
-          node.properties = {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            chart: (codeNode.children[0] as any).value,
-          };
-          node.children = [];
-        }
-      }
-    });
-  };
-}
+/** Fenced languages that render as a diagram instead of highlighted code. */
+const diagramFences: Record<string, { tagName: string; property: string }> = {
+  "language-mermaid": { tagName: "mdx-mermaid", property: "chart" },
+  "language-plantuml": { tagName: "mdx-plantuml", property: "code" },
+  "language-infographic": { tagName: "mdx-infographic", property: "syntax" },
+};
 
-function rehypeExtractPlantUML() {
-  return (tree: import("hast").Root) => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    visit(tree, "element", (node: any) => {
-      if (node.tagName === "pre" && node.children?.[0]?.tagName === "code") {
-        const codeNode = node.children[0];
-        const className = codeNode.properties?.className || [];
-        if (
-          Array.isArray(className) &&
-          className.includes("language-plantuml")
-        ) {
-          node.tagName = "mdx-plantuml";
-          node.properties = {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            code: (codeNode.children[0] as any).value,
-          };
-          node.children = [];
-        }
-      }
-    });
-  };
-}
+function rehypeExtractDiagrams() {
+  return (tree: Root) => {
+    visit(tree, "element", (node) => {
+      const codeNode = node.children[0];
 
-function rehypeExtractInfographic() {
-  return (tree: import("hast").Root) => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    visit(tree, "element", (node: any) => {
-      if (node.tagName === "pre" && node.children?.[0]?.tagName === "code") {
-        const codeNode = node.children[0];
-        const className = codeNode.properties?.className || [];
-        if (
-          Array.isArray(className) &&
-          className.includes("language-infographic")
-        ) {
-          node.tagName = "mdx-infographic";
-          node.properties = {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            syntax: (codeNode.children[0] as any).value,
-          };
-          node.children = [];
-        }
+      if (
+        node.tagName !== "pre" ||
+        codeNode?.type !== "element" ||
+        codeNode.tagName !== "code"
+      ) {
+        return;
       }
+
+      const className = codeNode.properties.className;
+      const diagram = Array.isArray(className)
+        ? className.map((name) => diagramFences[String(name)]).find(Boolean)
+        : undefined;
+
+      if (!diagram) {
+        return;
+      }
+
+      const source = codeNode.children[0];
+      node.tagName = diagram.tagName;
+      node.properties = {
+        [diagram.property]: source?.type === "text" ? source.value : "",
+      };
+      node.children = [];
     });
   };
 }
 
 function rehypeNormalizeAnchors() {
-  return (tree: import("hast").Root) => {
-    visit(tree, "element", (node: any, _index, parent: any) => {
-      const properties = node?.properties;
+  return (tree: Root) => {
+    visit(tree, "element", (node, _index, parent) => {
+      const properties = node.properties;
 
-      if (typeof properties?.id === "string") {
+      if (typeof properties.id === "string") {
         properties.id = properties.id.replace(
           /^user-content-user-content-/,
           "user-content-",
         );
       }
 
-      if (typeof properties?.href === "string") {
+      if (typeof properties.href === "string") {
         properties.href = properties.href.replace(
           /^#user-content-user-content-/,
           "#user-content-",
@@ -312,9 +297,10 @@ function rehypeNormalizeAnchors() {
       }
 
       if (
-        node?.tagName === "a" &&
-        /^h[1-6]$/.test(parent?.tagName ?? "") &&
-        typeof parent?.properties?.id === "string"
+        node.tagName === "a" &&
+        parent?.type === "element" &&
+        /^h[1-6]$/.test(parent.tagName) &&
+        typeof parent.properties.id === "string"
       ) {
         properties.href = `#${parent.properties.id}`;
       }
@@ -323,16 +309,16 @@ function rehypeNormalizeAnchors() {
 }
 
 function rehypeRuby() {
-  return (tree: any) => {
-    visit(tree, "text", (node: any, index: number | undefined, parent: any) => {
+  return (tree: Root) => {
+    visit(tree, "text", (node: Text, index, parent) => {
       if (!parent || typeof index !== "number") return;
 
-      const value: string = node.value ?? "";
+      const value = node.value;
       const regex = /\[([^\]]+)\]\{([^}]+)\}/g;
 
       let match: RegExpExecArray | null;
       let lastIndex = 0;
-      const replacements: any[] = [];
+      const replacements: ElementContent[] = [];
       let matched = false;
 
       while ((match = regex.exec(value)) !== null) {
@@ -346,12 +332,14 @@ function rehypeRuby() {
         replacements.push({
           type: "element",
           tagName: "ruby",
+          properties: {},
           children: [
-            { type: "text", value: match[1] },
+            { type: "text", value: match[1] ?? "" },
             {
               type: "element",
               tagName: "rt",
-              children: [{ type: "text", value: match[2] }],
+              properties: {},
+              children: [{ type: "text", value: match[2] ?? "" }],
             },
           ],
         });
@@ -471,48 +459,108 @@ const sanitizeSchema = {
   ],
 };
 
-const markdownComponents = {
-  ...markdownComponentRenderers,
-  pre: CodeBlock,
-} as Record<string, ElementType>;
+/**
+ * Numbers every rendered image and records it for the lightbox. Working on the
+ * final tree keeps the two in step: code samples are not counted, and encoded
+ * URLs match because both sides read the same attribute.
+ */
+function rehypeCollectImages(images: MarkdownGalleryImage[]) {
+  return (tree: Root) => {
+    visit(tree, "element", (node) => {
+      const { alt, src, title } = node.properties;
 
-function extractMarkdownImages(markdown: string) {
-  const imagePattern = /!\[([^\]]*)\]\((\S+?)(?:\s+["']([^"']*)["'])?\)/g;
-  const images: Array<{ alt?: string; index: number; src: string; title?: string }> = [];
-  let match: RegExpExecArray | null;
-  let index = 0;
+      if (node.tagName !== "img" || typeof src !== "string" || !src) {
+        return;
+      }
 
-  while ((match = imagePattern.exec(markdown)) !== null) {
-    const [, alt = "", src = "", title = ""] = match;
-    if (!src) {
-      continue;
-    }
-
-    images.push({
-      alt: alt || undefined,
-      index,
-      src,
-      title: title || undefined,
+      const index = images.length;
+      images.push({
+        alt: typeof alt === "string" && alt ? alt : undefined,
+        index,
+        src,
+        title: typeof title === "string" && title ? title : undefined,
+      });
+      node.properties["data-image-index"] = index;
     });
-    index += 1;
-  }
-
-  return images;
+  };
 }
 
+/**
+ * react-markdown hands every component its syntax tree `node`. Dropping it here
+ * keeps it out of the server payload and off the DOM elements.
+ */
+function withoutNode<Props extends object>(Component: ComponentType<Props>) {
+  return function MarkdownElement({ node, ...props }: Props & { node?: Element }) {
+    void node;
+    return <Component {...(props as unknown as Props)} />;
+  };
+}
+
+function MarkdownPre({
+  node,
+  ...props
+}: ComponentProps<typeof CodeBlock> & { node?: Element }) {
+  const code = node?.children[0];
+  const className =
+    code?.type === "element" ? code.properties.className : undefined;
+  const language = Array.isArray(className)
+    ? className.join(" ").match(/language-([\w+#-]+)/)?.[1]
+    : undefined;
+
+  return <CodeBlock {...props} language={language} />;
+}
+
+function MarkdownImg({
+  node,
+  "data-image-index": imageIndex,
+  ...props
+}: ComponentProps<"img"> & {
+  node?: Element;
+  "data-image-index"?: number | string;
+}) {
+  void node;
+  return (
+    <MarkdownImage {...props} imageIndex={Number(imageIndex ?? 0)} />
+  );
+}
+
+const markdownComponents = {
+  pre: MarkdownPre,
+  img: MarkdownImg,
+  "mdx-alert": withoutNode(MarkdownAlert),
+  "mdx-badge": withoutNode(MarkdownBadge),
+  "mdx-component-block": withoutNode(MarkdownComponentBlock),
+  "mdx-component-inline": withoutNode(MarkdownComponentInline),
+  "mdx-infographic": withoutNode(MarkdownInfographic),
+  "mdx-mermaid": withoutNode(MarkdownMermaid),
+  "mdx-plantuml": withoutNode(MarkdownPlantUML),
+  "mdx-tabs": withoutNode(MarkdownTabs),
+  "mdx-tabs-content": withoutNode(MarkdownTabsContent),
+  "mdx-tabs-list": withoutNode(MarkdownTabsList),
+  "mdx-tabs-trigger": withoutNode(MarkdownTabsTrigger),
+  "mdx-tip": withoutNode(MarkdownTip),
+} as unknown as Components;
+
+/**
+ * Has no "use client" directive: article pages render it on the server, so the
+ * parser, KaTeX and the highlighter never reach readers. The editor preview
+ * and the chat import the same component into their client bundles.
+ */
 export function MarkdownRenderer({
   markdown,
   linkToSectionLabel = "Link to section",
   className,
+  includeSourceLines = false,
 }: {
   markdown: string;
   linkToSectionLabel?: string;
   className?: string;
+  /** Adds `data-line` attributes, which the editor uses to sync scrolling. */
+  includeSourceLines?: boolean;
 }) {
+  const images: MarkdownGalleryImage[] = [];
   const rehypePlugins: NonNullable<ReactMarkdownOptions["rehypePlugins"]> = [
-    rehypeExtractMermaid,
-    rehypeExtractPlantUML,
-    rehypeExtractInfographic,
+    rehypeExtractDiagrams,
     createCodeFenceComponentPlugin,
     rehypeFootnotesHeading,
     rehypeMdxJsxElements,
@@ -530,9 +578,10 @@ export function MarkdownRenderer({
     rehypeRuby,
     [rehypeSanitize, sanitizeSchema],
     rehypeNormalizeAnchors,
+    [rehypeCollectImages, images],
     rehypeHighlight,
     rehypeKatex,
-    rehypeAddSourceLine,
+    ...(includeSourceLines ? [rehypeAddSourceLine] : []),
   ];
   const remarkPlugins: NonNullable<ReactMarkdownOptions["remarkPlugins"]> = [
     remarkSafeCustomSyntax,
@@ -542,45 +591,20 @@ export function MarkdownRenderer({
     remarkMath,
     remarkSuperSub,
   ];
-  const images = extractMarkdownImages(markdown);
-  const imageIndexesBySrc = new Map<string, number[]>();
-  for (const image of images) {
-    const matchedIndexes = imageIndexesBySrc.get(image.src) ?? [];
-    matchedIndexes.push(image.index);
-    imageIndexesBySrc.set(image.src, matchedIndexes);
-  }
-  const imageMatchCounts = new Map<string, number>();
-  const components = {
-    ...markdownComponents,
-    img: (props: React.ComponentProps<"img">) => {
-      const src = typeof props.src === "string" ? props.src : "";
-      const seenCount = imageMatchCounts.get(src) ?? 0;
-      imageMatchCounts.set(src, seenCount + 1);
-      const matchedIndexes = imageIndexesBySrc.get(src) ?? [];
-      const currentImageIndex = matchedIndexes[seenCount] ?? seenCount;
-
-      return <MarkdownImage {...props} imageIndex={currentImageIndex} />;
-    },
-  } as Components;
+  // Called as a plain function (it is synchronous and uses no hooks) because
+  // the gallery needs the images that the plugins collect while it runs.
+  const content = ReactMarkdown({
+    children: markdown,
+    components: markdownComponents,
+    rehypePlugins,
+    remarkPlugins,
+    remarkRehypeOptions,
+    skipHtml: true,
+  });
 
   return (
     <MarkdownImageGalleryProvider images={images}>
-      <div
-        className={cn(
-          "markdown-body max-w-none",
-          className,
-        )}
-      >
-        <ReactMarkdown
-          components={components}
-          rehypePlugins={rehypePlugins as ReactMarkdownOptions["rehypePlugins"]}
-          remarkPlugins={remarkPlugins as ReactMarkdownOptions["remarkPlugins"]}
-          remarkRehypeOptions={remarkRehypeOptions}
-          skipHtml
-        >
-          {markdown}
-        </ReactMarkdown>
-      </div>
+      <div className={cn("markdown-body max-w-none", className)}>{content}</div>
     </MarkdownImageGalleryProvider>
   );
 }

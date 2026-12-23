@@ -61,7 +61,7 @@ export async function handleMcpRequest(
   const { id, method, params } = request;
 
   try {
-    const result = await dispatchMethod(method, params ?? {}, send);
+    const result = await dispatchMethod(method, params ?? {});
 
     // 通知（没有 id 的请求）不需要回复
     if (id === null || id === undefined) return;
@@ -133,7 +133,6 @@ export async function handleMcpBatchRequest(
 async function dispatchMethod(
   method: string,
   params: Record<string, unknown>,
-  _send: SseSendFn,
 ): Promise<unknown> {
   switch (method) {
     case "initialize":
@@ -245,7 +244,13 @@ export function parseMcpRequest(
   }
 }
 
-function validateSingleRequest(parsed: any): McpRequest | null {
+function validateSingleRequest(input: unknown): McpRequest | null {
+  if (typeof input !== "object" || input === null) {
+    return null;
+  }
+
+  const parsed = input as Record<string, unknown>;
+
   if (
     parsed.jsonrpc === "2.0" &&
     typeof parsed.method === "string" &&
@@ -258,7 +263,7 @@ function validateSingleRequest(parsed: any): McpRequest | null {
       jsonrpc: "2.0",
       id: parsed.id ?? null,
       method: parsed.method,
-      params: parsed.params,
+      params: parsed.params as McpRequest["params"],
     };
   }
   return null;

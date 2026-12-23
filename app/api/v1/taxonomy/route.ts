@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { connection, NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { ArticleStatus } from "@/generated/prisma/enums";
 import { validateMcpApiKey } from "@/lib/mcp/auth";
@@ -6,10 +6,13 @@ import { checkPublicApiRateLimit, rateLimitExceededResponse } from "@/lib/mcp/ra
 
 // GET /api/v1/taxonomy — 获取所有标签和栏目
 export async function GET(request: NextRequest) {
+  // 声明为按请求执行，避免构建时尝试预渲染并记录一条误导性的错误
+  await connection();
+
   try {
     // 与文章列表一致：可选认证 + 限流
     const identity = await validateMcpApiKey(request);
-    const resetAt = await checkPublicApiRateLimit(identity);
+    const resetAt = await checkPublicApiRateLimit(identity, request);
     if (resetAt) {
       return rateLimitExceededResponse(resetAt);
     }

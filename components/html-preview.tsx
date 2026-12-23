@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
+import { sanitizeArticleHtml } from "@/lib/html-sanitize";
 
 type HtmlPreviewProps = {
   html: string;
@@ -30,8 +31,9 @@ function buildDoc(html: string) {
 </html>`;
 }
 
+/** Applies the same sanitizer as the published page, so nothing differs later. */
 export function HtmlPreview({ html, className }: HtmlPreviewProps) {
-  const srcdoc = useMemo(() => buildDoc(html), [html]);
+  const srcdoc = useMemo(() => buildDoc(sanitizeArticleHtml(html)), [html]);
 
   return (
     <iframe

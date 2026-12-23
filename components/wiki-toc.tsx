@@ -11,7 +11,12 @@ interface TocItem {
   level: number;
 }
 
-export function WikiToc({ markdown }: { markdown: string }) {
+export function WikiToc({
+  contentKey,
+}: {
+  /** Changes with the article, so the headings are collected again. */
+  contentKey: string;
+}) {
   const [items, setItems] = useState<TocItem[] | null>(null);
   const [activeId, setActiveId] = useState<string>("");
   const setTocPresent = useWikiTocPresence();
@@ -46,7 +51,7 @@ export function WikiToc({ markdown }: { markdown: string }) {
     // Use a slightly longer delay and also try multiple times if needed
     const timer = setTimeout(extract, 300);
     return () => clearTimeout(timer);
-  }, [markdown]);
+  }, [contentKey]);
 
   useEffect(() => {
     if (!items || items.length === 0) return;

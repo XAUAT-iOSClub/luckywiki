@@ -30,8 +30,10 @@ import {
 } from "@/lib/articles/path-change";
 import { invalidatePathChangeCaches } from "@/lib/articles/cache";
 import { clearWikiPathResolutionCache } from "@/lib/articles/redirect-decision";
+import { validateNewArticlePath } from "@/lib/articles/path-rules";
 import { releasePathRedirects } from "@/lib/articles/redirects";
 import { snapshotArticleRevision } from "@/lib/articles/revisions";
+import { isStaleArticleEdit } from "@/lib/articles/edit-conflict";
 import { syncArticleMediaReferences } from "@/lib/media/references";
 import {
   buildWikiHref,
@@ -49,6 +51,8 @@ import {
 export type FormActionState = {
   error?: string;
   success?: string;
+  /** Someone else saved the article after this editor was opened. */
+  conflict?: boolean;
 };
 
 /** 把当前会话用户转成 webhook payload 里的操作账号 */
@@ -89,6 +93,12 @@ export async function createArticleAction(
     return { error: parsed.error };
   }
 
+  const pathValidation = validateNewArticlePath(parsed.data.path);
+
+  if (pathValidation.status !== "ok") {
+    return { error: getPathChangeErrorMessage(pathValidation.status, dictionary) };
+  }
+
   try {
     const article = await prisma.$transaction(async (tx) => {
       const created = await tx.article.create({
@@ -124,7 +134,7 @@ export async function createArticleAction(
 
     await enqueueArticleEmbeddingSync({
       articleId: article.id,
-      updatedAt: article.updatedAt.toISOString(),
+      updatedAt: article.updatedAt,
     });
 
     // 任何新建都发 article.created；直接以已发布创建时追加 article.published
@@ -189,6 +199,20 @@ export async function updateArticleAction(
     return { error: dictionary.feedback.articleNotFound };
   }
 
+  const conflictState: FormActionState = {
+    error: dictionary.feedback.articleConflict,
+    conflict: true,
+  };
+
+  // Overwriting is an explicit choice; the replaced version stays available in
+  // the revision history either way.
+  if (
+    formData.get("overwrite") !== "1" &&
+    isStaleArticleEdit(formData.get("baseUpdatedAt"), existing.updatedAt)
+  ) {
+    return conflictState;
+  }
+
   try {
     // Path changes are a move, not a plain field update: they must cascade to
     // child pages, write redirects and (optionally) rewrite internal links.
@@ -200,6 +224,7 @@ export async function updateArticleAction(
         actorId: session.user.id,
         source: "editor",
         rewriteLinks: formData.get("rewriteLinks") !== "0",
+        expectedUpdatedAt: existing.updatedAt,
         primaryData: {
           ...articleData,
           publishedAt:
@@ -208,6 +233,10 @@ export async function updateArticleAction(
               : null,
         },
       });
+
+      if (result.status === "stale") {
+        return conflictState;
+      }
 
       if (result.status !== "ok") {
         return { error: getPathChangeErrorMessage(result.status, dictionary) };
@@ -247,7 +276,9 @@ export async function updateArticleAction(
 
     const article = await prisma.$transaction(async (tx) => {
       const updated = await tx.article.update({
-        where: { id: articleId },
+        // PostgreSQL rechecks this predicate after waiting for a concurrent
+        // writer, which closes the gap between the check above and this write.
+        where: { id: articleId, updatedAt: existing.updatedAt },
         data: {
           ...parsed.data,
           publishedAt:
@@ -281,7 +312,7 @@ export async function updateArticleAction(
 
     await enqueueArticleEmbeddingSync({
       articleId: article.id,
-      updatedAt: article.updatedAt.toISOString(),
+      updatedAt: article.updatedAt,
     });
 
     dispatchWebhookEventAfterResponse(
@@ -313,6 +344,9 @@ export async function updateArticleAction(
     // 更新完成后也跳到对应状态列表，保持与创建行为一致
     return { success: getArticleListHref(locale, article.status) };
   } catch (error) {
+    if (isRecordNotFoundError(error)) {
+      return conflictState;
+    }
     return { error: getActionErrorMessage(error, dictionary.feedback.duplicatePath, dictionary.feedback.somethingWentWrong) };
   }
 }
@@ -345,11 +379,14 @@ export async function archiveArticleAction(
     return { ok: true }; // 已归档，幂等
   }
 
+  let archivedAt: Date;
+
   try {
-    await prisma.$transaction(async (tx) => {
-      await tx.article.update({
+    archivedAt = await prisma.$transaction(async (tx) => {
+      const { updatedAt } = await tx.article.update({
         where: { id: articleId },
         data: { status: ArticleStatus.ARCHIVED },
+        select: { updatedAt: true },
       });
 
       await createLog(
@@ -365,15 +402,17 @@ export async function archiveArticleAction(
         },
         tx,
       );
+
+      return updatedAt;
     });
   } catch {
     return { ok: false, error: dictionary.wiki.pageActions.archiveFailed };
   }
 
-  // 归档后需要同步检索索引，否则 AI 搜索仍会命中已归档内容
+  // 归档后需要清理检索索引；时间戳必须取自数据库行，否则消费端会丢弃这条消息
   await enqueueArticleEmbeddingSync({
     articleId: existing.id,
-    updatedAt: new Date().toISOString(),
+    updatedAt: archivedAt,
   });
 
   // Old paths may have been cached as "no redirect"; drop that for this process
@@ -455,7 +494,7 @@ export async function restoreArticleAction(
 
     await enqueueArticleEmbeddingSync({
       articleId: article.id,
-      updatedAt: article.updatedAt.toISOString(),
+      updatedAt: article.updatedAt,
     });
   } catch {
     return { ok: false, error: dictionary.feedback.somethingWentWrong };
@@ -823,7 +862,7 @@ export async function restoreArticleRevisionAction(
 
     await enqueueArticleEmbeddingSync({
       articleId: article.id,
-      updatedAt: article.updatedAt.toISOString(),
+      updatedAt: article.updatedAt,
     });
 
     // 回滚历史版本等同于一次内容更新
@@ -989,6 +1028,12 @@ export async function setArticleStatusAction(
 ) {
   const session = await requireAuthorSession(locale);
 
+  // Arguments of a Server Action are untrusted input. Archiving has its own
+  // action, so only the two editorial states are accepted here.
+  if (status !== ArticleStatus.DRAFT && status !== ArticleStatus.PUBLISHED) {
+    return;
+  }
+
   const existing = await prisma.article.findUnique({
     where: {
       id: articleId,
@@ -999,32 +1044,40 @@ export async function setArticleStatusAction(
     return;
   }
 
-  const article = await prisma.article.update({
-    where: {
-      id: articleId,
-    },
-    data: {
-      status,
-      publishedAt:
-        status === ArticleStatus.PUBLISHED
-          ? existing.publishedAt ?? new Date()
-          : null,
-    },
-  });
-  await enqueueArticleEmbeddingSync({
-    articleId: article.id,
-    updatedAt: article.updatedAt.toISOString(),
+  const article = await prisma.$transaction(async (tx) => {
+    const updated = await tx.article.update({
+      where: {
+        id: articleId,
+      },
+      data: {
+        status,
+        publishedAt:
+          status === ArticleStatus.PUBLISHED
+            ? existing.publishedAt ?? new Date()
+            : null,
+      },
+    });
+
+    await createLog(
+      {
+        action: LogAction.SET_ARTICLE_STATUS,
+        targetType: "Article",
+        targetId: articleId,
+        detail: JSON.stringify({
+          oldStatus: existing.status,
+          newStatus: status,
+        }),
+        userId: session.user.id,
+      },
+      tx,
+    );
+
+    return updated;
   });
 
-  await createLog({
-    action: LogAction.SET_ARTICLE_STATUS,
-    targetType: "Article",
-    targetId: articleId,
-    detail: JSON.stringify({
-      oldStatus: existing.status,
-      newStatus: status,
-    }),
-    userId: session.user.id,
+  await enqueueArticleEmbeddingSync({
+    articleId: article.id,
+    updatedAt: article.updatedAt,
   });
 
   // 发布状态变化也要通知 webhook 订阅方，与 REST/编辑器路径行为一致
@@ -1143,6 +1196,10 @@ function parseArticleForm(
   }
 }
 
+function isRecordNotFoundError(error: unknown) {
+  return (error as { code?: string } | null)?.code === "P2025";
+}
+
 function getActionErrorMessage(
   error: unknown,
   duplicatePathMessage: string,
@@ -1190,6 +1247,8 @@ function getPathChangeErrorMessage(
       return dictionary.wiki.pageActions.moveIntoItself;
     case "conflict":
       return dictionary.wiki.pageActions.moveConflict;
+    case "stale":
+      return dictionary.feedback.articleConflict;
     case "concurrent-edit":
       return dictionary.admin.pathChange.concurrentEdit;
     case "reserved":

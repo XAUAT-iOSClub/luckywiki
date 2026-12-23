@@ -28,7 +28,7 @@ type TransformSummary = {
 
 async function transformFile(filePath: string): Promise<TransformResult> {
   const raw = await readFile(filePath, "utf-8");
-  const { transformed, count } = transformMarkdownLinks(raw);
+  const { count } = transformMarkdownLinks(raw);
   const changed = count > 0;
   return { filePath, changed, matchCount: count };
 }
